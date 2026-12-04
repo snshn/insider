@@ -487,16 +487,17 @@ fn edge_style(sel: bool) -> Style {
 
 // ---------------------------------------------------------------- scaling
 
-/// A slot's layout geometry (x, y, w, h), the key for where it's placed.
+/// A slot's layout geometry (x, y, w, h).
 type Geom = (u16, u16, u16, u16);
 
 struct Xf {
     ox: i32,
     oy: i32,
     s: f32,
-    /// Where each slot really goes, by its layout geometry: scaled, with
-    /// connectors at their natural size and a gap around every component.
-    placed: Vec<(Geom, Rect)>,
+    /// Where each slot really goes, indexed by its position in `BoardDef::slots`:
+    /// scaled, with connectors at their natural size and a gap around every
+    /// component. `None` for hidden slots.
+    placed: Vec<Option<Rect>>,
 }
 
 impl Xf {
@@ -511,12 +512,11 @@ impl Xf {
             (y1 - y0).max(1) as u16,
         )
     }
-    fn slot(&self, s: &SlotDef) -> Rect {
-        let key = (s.x, s.y, s.w, s.h);
+    fn slot(&self, si: usize) -> Rect {
         self.placed
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or_else(|| self.rect(s.x, s.y, s.w, s.h), |(_, r)| *r)
+            .get(si)
+            .and_then(|r| *r)
+            .unwrap_or_default()
     }
 }
 
@@ -532,6 +532,203 @@ fn nested_in<'a>(b: &'a BoardDef, t: &SlotDef) -> Option<&'a SlotDef> {
     })
 }
 
+/// Slots omitted from the drawing:
+/// - empty nested slots (a CPU without integrated graphics keeps its whole area);
+/// - empty standalone GPU slots when graphics are integrated into the CPU.
+fn hidden_slots(b: &BoardDef, asg: &Assignment, parts: &[Part]) -> Vec<bool> {
+    let has_igpu = b.slots.iter().enumerate().any(|(si, s)| {
+        s.kind() == Kind::Gpu
+            && nested_in(b, s).is_some()
+            && asg.slots[si].iter().any(|&i| parts[i].present)
+    }) || parts.iter().any(|p| {
+        p.present && p.kind == Kind::Gpu && p.bind.iter().any(|k| k == "integrated")
+    });
+    b.slots
+        .iter()
+        .enumerate()
+        .map(|(ti, t)| {
+            let empty = asg.slots[ti].iter().all(|&i| !parts[i].present);
+            if !empty {
+                return false;
+            }
+            if nested_in(b, t).is_some() {
+                true
+            } else {
+                t.kind() == Kind::Gpu && has_igpu
+            }
+        })
+        .collect()
+}
+
+/// Effective slot geometries, reclaiming space left behind by any hidden
+/// standalone GPU slot for the CPU package and neighbouring chips.
+fn layout_geoms(b: &BoardDef, hidden: &[bool]) -> Vec<Geom> {
+    let mut geoms: Vec<Geom> = b.slots.iter().map(|s| (s.x, s.y, s.w, s.h)).collect();
+    let is_hidden = |i: usize| hidden.get(i).copied().unwrap_or(false);
+    let parent_of: Vec<Option<usize>> = b
+        .slots
+        .iter()
+        .map(|t| {
+            nested_in(b, t).and_then(|p| b.slots.iter().position(|s| std::ptr::eq(s, p)))
+        })
+        .collect();
+
+    for gi in 0..b.slots.len() {
+        if !is_hidden(gi) || b.slots[gi].kind() != Kind::Gpu || parent_of[gi].is_some() {
+            continue;
+        }
+        let (gx, gy, gw, gh) = geoms[gi];
+        let g_right = gx + gw;
+
+        // CPU immediately to the left of the empty GPU slot
+        let cpu_idx = (0..b.slots.len())
+            .filter(|&i| {
+                !is_hidden(i)
+                    && parent_of[i].is_none()
+                    && b.slots[i].kind() == Kind::Cpu
+                    && geoms[i].1 < gy + gh
+                    && geoms[i].1 + geoms[i].3 > gy
+                    && geoms[i].0 + geoms[i].2 <= gx
+                    && gx - (geoms[i].0 + geoms[i].2) <= 6
+            })
+            .max_by_key(|&i| geoms[i].0 + geoms[i].2);
+
+        // Board chips (PCH, BIOS, catch-all...) to the right in the same band
+        let right_group: Vec<usize> = (0..b.slots.len())
+            .filter(|&i| {
+                !is_hidden(i)
+                    && parent_of[i].is_none()
+                    && !matches!(
+                        b.slots[i].kind(),
+                        Kind::Usb | Kind::Connector | Kind::Rj45
+                    )
+                    && geoms[i].0 >= g_right
+                    && geoms[i].1 < gy + gh
+                    && geoms[i].1 + geoms[i].3 > gy
+            })
+            .collect();
+
+        if !right_group.is_empty() {
+            let min_rx = right_group.iter().map(|&i| geoms[i].0).min().unwrap();
+            let ry0 = right_group.iter().map(|&i| geoms[i].1).min().unwrap();
+            let ry1 = right_group
+                .iter()
+                .map(|&i| geoms[i].1 + geoms[i].3)
+                .max()
+                .unwrap();
+
+            // Respect fixed obstacles (such as a fan connector above) when shifting left
+            let obs_x = (0..b.slots.len())
+                .filter(|&i| {
+                    !is_hidden(i)
+                        && parent_of[i].is_none()
+                        && Some(i) != cpu_idx
+                        && !right_group.contains(&i)
+                        && geoms[i].1 < ry1 + 1
+                        && geoms[i].1 + geoms[i].3 > ry0.saturating_sub(1)
+                        && geoms[i].0 + geoms[i].2 <= min_rx
+                })
+                .map(|i| geoms[i].0 + geoms[i].2)
+                .max()
+                .unwrap_or(gx);
+
+            let gap_l = cpu_idx.map_or(3, |ci| gx.saturating_sub(geoms[ci].0 + geoms[ci].2));
+            let c_right = cpu_idx.map_or(gx, |ci| geoms[ci].0 + geoms[ci].2);
+            let target_rx = (obs_x + 2).max(c_right + gap_l + gw / 2).min(min_rx);
+
+            if let Some(ci) = cpu_idx {
+                let (cy, ch) = (geoms[ci].1, geoms[ci].3);
+                let cpu_obs = (0..b.slots.len())
+                    .filter(|&i| {
+                        !is_hidden(i)
+                            && parent_of[i].is_none()
+                            && i != ci
+                            && !right_group.contains(&i)
+                            && geoms[i].1 < cy + ch
+                            && geoms[i].1 + geoms[i].3 > cy
+                            && geoms[i].0 >= c_right
+                    })
+                    .map(|i| geoms[i].0.saturating_sub(1))
+                    .min()
+                    .unwrap_or(u16::MAX);
+                let cpu_limit = target_rx.saturating_sub(gap_l).min(cpu_obs);
+                if cpu_limit > c_right {
+                    let dw = cpu_limit - c_right;
+                    geoms[ci].2 += dw;
+                    for (geom, parent) in geoms.iter_mut().zip(&parent_of) {
+                        if *parent == Some(ci) {
+                            geom.2 += dw;
+                        }
+                    }
+                }
+            }
+
+            let shift = min_rx.saturating_sub(target_rx);
+            if shift > 0 {
+                let mut cols: Vec<u16> = right_group.iter().map(|&i| geoms[i].0).collect();
+                cols.sort_unstable();
+                cols.dedup();
+                let n = cols.len() as u16;
+                let catchall_col = cols.iter().position(|&cx| {
+                    right_group
+                        .iter()
+                        .any(|&i| geoms[i].0 == cx && b.slots[i].catchall)
+                });
+                let gains: Vec<u16> = if let Some(cc) = catchall_col {
+                    let other = shift / (n + 1);
+                    let rest = shift - other * (n - 1);
+                    (0..cols.len())
+                        .map(|idx| if idx == cc { rest } else { other })
+                        .collect()
+                } else {
+                    let base = shift / n;
+                    let rem = shift - base * n;
+                    (0..cols.len())
+                        .map(|idx| base + if idx + 1 == cols.len() { rem } else { 0 })
+                        .collect()
+                };
+                let mut dx = shift;
+                for (cx, gw_add) in cols.into_iter().zip(gains) {
+                    for &i in &right_group {
+                        if geoms[i].0 == cx {
+                            geoms[i].0 -= dx;
+                            geoms[i].2 += gw_add;
+                        }
+                    }
+                    dx = dx.saturating_sub(gw_add);
+                }
+            }
+        } else if let Some(ci) = cpu_idx {
+            let (cy, ch) = (geoms[ci].1, geoms[ci].3);
+            let c_right = geoms[ci].0 + geoms[ci].2;
+            let cpu_obs = (0..b.slots.len())
+                .filter(|&i| {
+                    !is_hidden(i)
+                        && parent_of[i].is_none()
+                        && i != ci
+                        && geoms[i].1 < cy + ch
+                        && geoms[i].1 + geoms[i].3 > cy
+                        && geoms[i].0 >= c_right
+                })
+                .map(|i| geoms[i].0.saturating_sub(1))
+                .min()
+                .unwrap_or(u16::MAX);
+            let cpu_limit = g_right.min(cpu_obs);
+            if cpu_limit > c_right {
+                let dw = cpu_limit - c_right;
+                geoms[ci].2 += dw;
+                for (geom, parent) in geoms.iter_mut().zip(&parent_of) {
+                    if *parent == Some(ci) {
+                        geom.2 += dw;
+                    }
+                }
+            }
+        }
+    }
+
+    geoms
+}
+
 /// Cells between two spans (negative when they overlap).
 fn span_gap(a0: i32, a1: i32, b0: i32, b1: i32) -> i32 {
     (b0 - a1).max(a0 - b1)
@@ -542,28 +739,30 @@ fn span_gap(a0: i32, a1: i32, b0: i32, b1: i32) -> i32 {
 /// rounding (or the layout) leaves them flush, the one that's bigger along
 /// that side gives up a cell, so a RAM module never reaches into the next
 /// slot and an SSD never brushes the CPU.
-fn place(b: &BoardDef, xf: &Xf) -> Vec<(Geom, Rect)> {
-    let mut out: Vec<(Geom, Rect, bool)> = Vec::new();
-    for s in &b.slots {
-        let key = (s.x, s.y, s.w, s.h);
-        if out.iter().any(|o| o.0 == key) {
+fn place(b: &BoardDef, xf: &Xf, hidden: &[bool]) -> Vec<Option<Rect>> {
+    let geoms = layout_geoms(b, hidden);
+    let is_hidden = |i: usize| hidden.get(i).copied().unwrap_or(false);
+    let mut out: Vec<(usize, Rect, bool)> = Vec::new();
+    for (si, s) in b.slots.iter().enumerate() {
+        if is_hidden(si) {
             continue;
         }
-        let mut r = xf.rect(s.x, s.y, s.w, s.h);
+        let (x, y, w, h) = geoms[si];
+        let mut r = xf.rect(x, y, w, h);
         if s.kind() == Kind::Connector {
-            let w = (s.label().chars().count() as u16 + 2).max(4);
+            let cw = (s.label().chars().count() as u16 + 2).max(4);
             let (cx, cy) = (
                 r.x as i32 + r.width as i32 / 2,
                 r.y as i32 + r.height as i32 / 2,
             );
             r = Rect::new(
-                (cx - w as i32 / 2).max(0) as u16,
+                (cx - cw as i32 / 2).max(0) as u16,
                 (cy - 1).max(0) as u16,
-                w,
+                cw,
                 2,
             );
         }
-        out.push((key, r, nested_in(b, s).is_some()));
+        out.push((si, r, nested_in(b, s).is_some()));
     }
     let n = out.len();
     for i in 0..n {
@@ -624,21 +823,18 @@ fn place(b: &BoardDef, xf: &Xf) -> Vec<(Geom, Rect)> {
             }
         }
     }
+    let mut placed: Vec<Option<Rect>> = vec![None; b.slots.len()];
+    for (si, r, _) in out {
+        placed[si] = Some(r);
+    }
     // packages: what's inside stays inside its (possibly smaller) parent
-    let mut placed: Vec<(Geom, Rect)> = out.iter().map(|(k, r, _)| (*k, *r)).collect();
-    for s in &b.slots {
+    for (si, s) in b.slots.iter().enumerate() {
         if let Some(p) = nested_in(b, s) {
-            let pr = placed
-                .iter()
-                .find(|(k, _)| *k == (p.x, p.y, p.w, p.h))
-                .map(|(_, r)| *r);
-            if let (Some(pr), Some(c)) = (
-                pr,
-                placed.iter_mut().find(|(k, _)| *k == (s.x, s.y, s.w, s.h)),
-            ) {
-                let i = c.1.intersection(pr);
+            let pi = b.slots.iter().position(|x| std::ptr::eq(x, p));
+            if let (Some(pr), Some(cr)) = (pi.and_then(|pi| placed[pi]), placed[si]) {
+                let i = cr.intersection(pr);
                 if !i.is_empty() {
-                    c.1 = i;
+                    placed[si] = Some(i);
                 }
             }
         }
@@ -646,7 +842,7 @@ fn place(b: &BoardDef, xf: &Xf) -> Vec<(Geom, Rect)> {
     placed
 }
 
-fn fit(b: &BoardDef, area: Rect, max_s: f32) -> Xf {
+fn fit(b: &BoardDef, area: Rect, max_s: f32, hidden: &[bool]) -> Xf {
     let s = (area.width as f32 / b.width as f32)
         .min(area.height as f32 / b.height as f32)
         .min(max_s)
@@ -659,7 +855,7 @@ fn fit(b: &BoardDef, area: Rect, max_s: f32) -> Xf {
         s,
         placed: Vec::new(),
     };
-    xf.placed = place(b, &xf);
+    xf.placed = place(b, &xf, hidden);
     xf
 }
 
@@ -3050,7 +3246,7 @@ struct UsbPlaced {
 /// over the built-in display's panel,
 /// anything else in the nearest free spot of the board next to the header.
 /// (Exploded, they fly out like the rest instead.)
-fn plan_internal_usb(app: &App, xf: &Xf) -> Vec<UsbPlaced> {
+fn plan_internal_usb(app: &App, xf: &Xf, hidden: &[bool]) -> Vec<UsbPlaced> {
     let b = app.board();
     let parts = &app.snap.parts;
     let pcb = b
@@ -3058,15 +3254,21 @@ fn plan_internal_usb(app: &App, xf: &Xf) -> Vec<UsbPlaced> {
         .as_ref()
         .map(|p| xf.rect(p.x, p.y, p.w, p.h))
         .unwrap_or_else(|| xf.rect(0, 0, b.width, b.height));
-    let mut taken: Vec<Rect> = b.slots.iter().map(|s| xf.slot(s)).collect();
+    let mut taken: Vec<Rect> = (0..b.slots.len())
+        .filter(|&si| !hidden.get(si).copied().unwrap_or(false))
+        .map(|si| xf.slot(si))
+        .collect();
     let host = |k: Kind, bind: Option<&str>| {
-        b.slots.iter().enumerate().find_map(|(si, s)| {
+        b.slots.iter().enumerate().find_map(|(si, _)| {
+            if hidden.get(si).copied().unwrap_or(false) {
+                return None;
+            }
             let ok = app.asg.slots[si].iter().any(|&i| {
                 parts[i].present
                     && parts[i].kind == k
                     && bind.map_or(true, |bn| parts[i].bind.iter().any(|x| x == bn))
             });
-            ok.then(|| xf.slot(s))
+            ok.then(|| xf.slot(si))
         })
     };
     let mut out = Vec::new();
@@ -3074,7 +3276,7 @@ fn plan_internal_usb(app: &App, xf: &Xf) -> Vec<UsbPlaced> {
         if s.kind() != Kind::UsbInternal {
             continue;
         }
-        let hub = xf.slot(s);
+        let hub = xf.slot(si);
         for &pi in &app.asg.slots[si] {
             let p = &parts[pi];
             if !p.present {
@@ -3489,7 +3691,8 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
     let left = Rect::new(area.x, area.y, colw, area.height);
     let right = Rect::new(area.x + area.width - colw, area.y, colw, area.height);
     let mid = Rect::new(area.x + lw, area.y, area.width - lw - rw, area.height);
-    let xf = fit(b, mid, if exploded { 1.4 } else { 1.6 });
+    let hidden = hidden_slots(b, &app.asg, parts);
+    let xf = fit(b, mid, if exploded { 1.4 } else { 1.6 }, &hidden);
     board_bg(cv, app, &xf, hits);
 
     struct Placed {
@@ -3506,10 +3709,7 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
             continue;
         }
         // stack in the order of the slots they point at
-        v.sort_by_key(|i| {
-            i.si.map(|si| xf.slot(&b.slots[si]).y as i32)
-                .unwrap_or(i32::MAX)
-        });
+        v.sort_by_key(|i| i.si.map(|si| xf.slot(si).y as i32).unwrap_or(i32::MAX));
         let n = v.len() as i32;
         let h = col.height as i32;
         // a part out of the board looks like it does seated, a little
@@ -3522,7 +3722,7 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         for (k, it) in v.iter().enumerate() {
             let want = match it.si {
                 Some(si) => {
-                    let r = xf.slot(&b.slots[si]);
+                    let r = xf.slot(si);
                     r.y as i32 + r.height as i32 / 2 - pic_h / 2
                 }
                 None => cursor,
@@ -3547,7 +3747,7 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
     let mut markers: Vec<(i32, i32, char, Style)> = Vec::new();
     for p in &placed {
         let Some(si) = p.si else { continue };
-        let sr = xf.slot(&b.slots[si]);
+        let sr = xf.slot(si);
         let st = edge_style(app.is_sel(&parts[p.pi].id));
         let sy = p.pic.y as i32 + p.pic.height as i32 / 2;
         let sx = if p.left {
@@ -3565,6 +3765,9 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         else {
             continue;
         };
+        if hidden[si] || hidden[to] {
+            continue;
+        }
         let ps = || app.asg.slots[si].iter().map(|&i| &parts[i]);
         if ps().any(|p| p.online == Some(false)) {
             continue; // an unplugged power source
@@ -3575,7 +3778,7 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         if empty && s.kind() == Kind::Power {
             continue;
         }
-        let (src, dst) = (xf.slot(s), xf.slot(&b.slots[to]));
+        let (src, dst) = (xf.slot(si), xf.slot(to));
         let sel = app.asg.slots[si].iter().any(|&i| app.is_sel(&parts[i].id))
             || app.is_sel(&slot_key(s))
             || app.is_sel(&slot_key(&b.slots[to]));
@@ -3616,11 +3819,11 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
     let usb_placed = if exploded {
         Vec::new()
     } else {
-        plan_internal_usb(app, &xf)
+        plan_internal_usb(app, &xf, &hidden)
     };
     for u in &usb_placed {
         let sel = app.is_sel(&parts[u.pi].id) || app.is_sel(&slot_key(&b.slots[u.si]));
-        let hub = xf.slot(&b.slots[u.si]);
+        let hub = xf.slot(u.si);
         let from_left = u.r.x + u.r.width / 2 < hub.x + hub.width / 2;
         let sx = if from_left {
             (u.r.x + u.r.width) as i32
@@ -3644,27 +3847,21 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
     };
     let mut order: Vec<usize> = (0..b.slots.len()).collect();
     order.sort_by_key(|&i| b.slots.iter().filter(|s| inside(&b.slots[i], s)).count());
-    // an empty slot inside another isn't drawn (a CPU without integrated
-    // graphics keeps its whole area), so it doesn't make a package either
-    let hidden = |ti: usize| {
-        let t = &b.slots[ti];
-        b.slots.iter().any(|s| inside(t, s)) && app.asg.slots[ti].iter().all(|&i| !parts[i].present)
-    };
 
     // slots
     for si in order {
-        if hidden(si) {
+        if hidden[si] {
             continue;
         }
         let s = &b.slots[si];
-        let mut r = xf.slot(s);
+        let mut r = xf.slot(si);
         let mut packaged = false;
         let inner_top = b
             .slots
             .iter()
             .enumerate()
-            .filter(|(ti, t)| inside(t, s) && !hidden(*ti))
-            .map(|(_, t)| xf.slot(t).y)
+            .filter(|(ti, t)| inside(t, s) && !hidden[*ti])
+            .map(|(ti, _)| xf.slot(ti).y)
             .min();
         if let (Some(top), false) = (inner_top, s.catchall) {
             // the package: substrate and outline around everything inside
@@ -4191,12 +4388,13 @@ mod bar_tests {
         let (boards, _) = crate::board::load_all();
         for b in &boards {
             for (w, h) in [(120, 35), (200, 50), (320, 90)] {
-                let xf = fit(b, Rect::new(0, 0, w, h), 1.6);
+                let xf = fit(b, Rect::new(0, 0, w, h), 1.6, &[]);
                 let top: Vec<(&SlotDef, Rect)> = b
                     .slots
                     .iter()
-                    .filter(|s| nested_in(b, s).is_none())
-                    .map(|s| (s, xf.slot(s)))
+                    .enumerate()
+                    .filter(|(_, s)| nested_in(b, s).is_none())
+                    .map(|(si, s)| (s, xf.slot(si)))
                     .collect();
                 for (i, (s, a)) in top.iter().enumerate() {
                     if s.kind() == Kind::Connector {
@@ -4226,6 +4424,71 @@ mod bar_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn empty_gpu_hidden_when_igpu_present_and_space_reclaimed() {
+        let (boards, _) = crate::board::load_all();
+        let b = boards.iter().find(|b| b.id == "stock-laptop").unwrap();
+        let cpu = Part::new("cpu0", Kind::Cpu, "Intel Core i7-7600U");
+        let mut igpu = Part::new("igpu:0", Kind::Gpu, "Intel HD Graphics 620");
+        igpu.bind = vec!["integrated".into()];
+        let parts = vec![cpu, igpu];
+        let asg = assign(b, &parts);
+        let hidden = hidden_slots(b, &asg, &parts);
+
+        let gi = b.slots.iter().position(|s| s.id == "gpu0").unwrap();
+        let ci = b.slots.iter().position(|s| s.id == "cpu0").unwrap();
+        let igi = b.slots.iter().position(|s| s.id == "igpu").unwrap();
+        let chi = b.slots.iter().position(|s| s.id == "chips").unwrap();
+        assert!(hidden[gi], "empty gpu0 should be hidden with iGPU present");
+        assert!(!hidden[igi], "present igpu must stay visible");
+
+        let geoms = layout_geoms(b, &hidden);
+        assert!(geoms[ci].2 > b.slots[ci].w, "cpu0 should widen into freed space");
+        assert!(geoms[igi].2 > b.slots[igi].w, "igpu should widen with cpu0");
+        assert!(geoms[chi].2 > b.slots[chi].w, "chips should widen into freed space");
+
+        // No visible top-level slots touch at any standard terminal size
+        for (w, h) in [(120, 35), (200, 50), (320, 90)] {
+            let xf = fit(b, Rect::new(0, 0, w, h), 1.6, &hidden);
+            let top: Vec<(&SlotDef, Rect)> = b
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(si, s)| !hidden[*si] && nested_in(b, s).is_none())
+                .map(|(si, s)| (s, xf.slot(si)))
+                .collect();
+            for (i, (s, a)) in top.iter().enumerate() {
+                for (t, z) in &top[i + 1..] {
+                    let gx = span_gap(
+                        a.x as i32,
+                        (a.x + a.width) as i32,
+                        z.x as i32,
+                        (z.x + z.width) as i32,
+                    );
+                    let gy = span_gap(
+                        a.y as i32,
+                        (a.y + a.height) as i32,
+                        z.y as i32,
+                        (z.y + z.height) as i32,
+                    );
+                    assert!(
+                        gx >= 1 || gy >= 1 || gx.max(gy) < -2,
+                        "reclaimed layout at {w}x{h}: {} touches {}",
+                        s.id,
+                        t.id
+                    );
+                }
+            }
+        }
+
+        // With a discrete GPU present, gpu0 stays visible
+        let mut with_dgpu = parts;
+        with_dgpu.push(Part::new("gpu:1", Kind::Gpu, "NVIDIA RTX 2060"));
+        let asg2 = assign(b, &with_dgpu);
+        let hidden2 = hidden_slots(b, &asg2, &with_dgpu);
+        assert!(!hidden2[gi], "gpu0 must stay visible when a discrete GPU is present");
     }
 
     #[test]
