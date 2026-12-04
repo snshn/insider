@@ -1570,44 +1570,66 @@ fn draw_port(cv: &mut Cv, r: Rect, ctx: &Ctx, header: bool) {
     }
 }
 
-/// An exploded USB device: body plus a metal plug facing the board.
+/// Regular USB sticks and dongles (as opposed to phones, tablets, or
+/// touchscreens) are tiny in real life and get a compact drawing.
+fn is_compact_usb(p: &Part) -> bool {
+    matches!(p.kind, Kind::Usb | Kind::UsbInternal)
+        && !matches!(p.form.as_deref(), Some("phone" | "tablet"))
+        && usb_role(p) != UsbRole::Touch
+}
+
+/// An exploded USB device: compact body plus a metal plug facing the board.
 fn draw_usb_device(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
+    if r.width == 0 || r.height == 0 {
+        return;
+    }
     if matches!(p.form.as_deref(), Some("phone" | "tablet")) && r.height >= 3 {
         return draw_phone(cv, r, p, ctx);
     }
     if usb_role(p) == UsbRole::Touch && r.height >= 3 && r.width >= 12 {
         return draw_film(cv, r, ctx);
     }
-    // long enough for its name when out of the board (nothing under it)
-    let w = r
-        .width
-        .min(if ctx.mode == Mode::Pic { 30 } else { 18 })
-        .max(4);
+    let storage = p.io.is_some() || p.usage.is_some() || p.tag == "Storage";
+    // Compact proportions: storage sticks stay just wide enough for name + bars
+    // (2-cell plug + up to 20-cell body); non-storage dongles are even smaller.
+    let max_w = if ctx.mode == Mode::Pic {
+        if storage {
+            22
+        } else {
+            16
+        }
+    } else {
+        16
+    };
+    let w = r.width.min(max_w).max(4);
+    let h = r.height.min(3);
+    let y = r.y + (r.height / 2).saturating_sub(h / 2).min(r.height - h);
     let m = Rect::new(
         match ctx.align {
             -1 => r.x,
             1 => r.x + r.width - w,
             _ => r.x + (r.width - w) / 2,
         },
-        r.y,
+        y,
         w,
-        r.height,
+        h,
     );
-    let plug_w = 3.min(m.width / 3);
+    let plug_w = 2.min(m.width / 3);
+    let plug_h = if m.height <= 3 {
+        1
+    } else {
+        (m.height + 2) / 3
+    };
+    let plug_y = m.y + (m.height / 2).saturating_sub(plug_h / 2);
     // plug faces the board: right edge for the left column, left edge otherwise
     let (plug, body) = if ctx.align <= 0 {
         (
-            Rect::new(m.x, m.y + m.height / 3, plug_w, (m.height + 2) / 3),
+            Rect::new(m.x, plug_y, plug_w, plug_h),
             Rect::new(m.x + plug_w, m.y, m.width - plug_w, m.height),
         )
     } else {
         (
-            Rect::new(
-                m.x + m.width - plug_w,
-                m.y + m.height / 3,
-                plug_w,
-                (m.height + 2) / 3,
-            ),
+            Rect::new(m.x + m.width - plug_w, plug_y, plug_w, plug_h),
             Rect::new(m.x, m.y, m.width - plug_w, m.height),
         )
     };
@@ -1626,7 +1648,7 @@ fn draw_usb_device(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
         cv.bg(plug, Color::Rgb(235, 235, 235));
     }
     // storage sticks get read/write/space bars under the name, when tall enough
-    let text_r = if p.io.is_some() && body.height >= 3 {
+    let mut text_r = if p.io.is_some() && body.height >= 3 {
         let inner = Rect::new(
             body.x + 1,
             body.y,
@@ -1641,6 +1663,14 @@ fn draw_usb_device(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
     } else {
         body
     };
+    if storage && body.width >= 6 {
+        // leave a cell clear at the ends so the activity LED never clips the name
+        text_r = Rect {
+            x: text_r.x + 1,
+            width: text_r.width.saturating_sub(2),
+            ..text_r
+        };
+    }
     // what it is, rather than the USB class it uses ("Wireless", "HID"),
     // then the product when there's a row for it; a drive by its product
     let name = match usb_role(p) {
@@ -3751,10 +3781,29 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         items.push(Item { pi, si: None, left });
     }
 
-    // columns only where needed
+    // columns only where needed; a column holding only compact USB sticks stays narrow
     let colw: u16 = (area.width / 5).clamp(16, 30);
-    let lw = if nl > 0 { colw + 4 } else { 0 };
-    let rw = if nr > 0 { colw + 4 } else { 0 };
+    let side_w = |side: bool| -> u16 {
+        let mut any = false;
+        let mut all_compact = true;
+        for it in items.iter().filter(|i| i.left == side) {
+            any = true;
+            if !is_compact_usb(&parts[it.pi]) {
+                all_compact = false;
+            }
+        }
+        if !any {
+            0
+        } else if all_compact {
+            colw.min(22)
+        } else {
+            colw
+        }
+    };
+    let lcol = side_w(true);
+    let rcol = side_w(false);
+    let lw = if lcol > 0 { lcol + 4 } else { 0 };
+    let rw = if rcol > 0 { rcol + 4 } else { 0 };
     if area.width < lw + rw + 24 || area.height < 8 {
         cv.text(
             area.x as i32 + 1,
@@ -3765,8 +3814,8 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         );
         return;
     }
-    let left = Rect::new(area.x, area.y, colw, area.height);
-    let right = Rect::new(area.x + area.width - colw, area.y, colw, area.height);
+    let left = Rect::new(area.x, area.y, lcol, area.height);
+    let right = Rect::new(area.x + area.width - rcol, area.y, rcol, area.height);
     let mid = Rect::new(area.x + lw, area.y, area.width - lw - rw, area.height);
     let hidden = hidden_slots(b, &app.asg, parts);
     let xf = fit(b, mid, if exploded { 1.4 } else { 1.6 }, &hidden);
@@ -3790,13 +3839,16 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
         let n = v.len() as i32;
         let h = col.height as i32;
         // a part out of the board looks like it does seated, a little
-        // bigger for its name; nothing written underneath
+        // bigger for its name; compact USB sticks cap at 3 rows
         let item_h = (h / n).clamp(2, 7);
-        let pic_h = item_h - 1;
-        let info_h = 0;
+        let pic_h_of = |it: &Item| -> i32 {
+            let cap = if is_compact_usb(&parts[it.pi]) { 3 } else { 6 };
+            (item_h - 1).min(cap)
+        };
         let bottom = col.y as i32 + h;
         let mut cursor = col.y as i32;
         for (k, it) in v.iter().enumerate() {
+            let pic_h = pic_h_of(it);
             let want = match it.si {
                 Some(si) => {
                     let r = xf.slot(si);
@@ -3804,9 +3856,10 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
                 }
                 None => cursor,
             };
-            let latest = bottom - (n - k as i32) * item_h;
+            let rem_h: i32 = v[k..].iter().map(|j| pic_h_of(j) + 1).sum();
+            let latest = bottom - rem_h;
             let y = want.min(latest).max(cursor);
-            if y + pic_h + info_h > bottom {
+            if y + pic_h > bottom {
                 overflow[if side { 0 } else { 1 }] += 1;
                 continue;
             }
@@ -3816,7 +3869,7 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
                 pic: Rect::new(col.x, y as u16, col.width, pic_h as u16),
                 left: side,
             });
-            cursor = y + pic_h + info_h + 1;
+            cursor = y + pic_h + 1;
         }
     }
 
@@ -4734,5 +4787,45 @@ mod bar_tests {
             assert_eq!(buf_full.cell((x, 0)).unwrap().fg, Color::Rgb(0, 0, 0));
             assert_eq!(buf_full.cell((x, 0)).unwrap().bg, load_color(1.0));
         }
+    }
+
+    #[test]
+    fn usb_drive_draws_compact_with_centered_plug() {
+        let area = Rect::new(0, 0, 30, 6);
+        let mut buf = Buffer::empty(area);
+        let mut p = Part::new("usb:1-1", Kind::Usb, "SanDisk 3.2 Gen1");
+        p.tag = "Storage".into();
+        p.io = Some((0.0, 0.0));
+        p.usage = Some((27e9, 125e9));
+        p.capacity = Some(125e9);
+        let ctx = Ctx {
+            mode: Mode::Pic,
+            sel: false,
+            label: "USB",
+            edge: Edge::Left,
+            align: -1,
+            t: 0.0,
+            extra: None,
+            packaged: false,
+            foot: 0,
+        };
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_usb_device(&mut cv, area, &p, &ctx);
+        }
+        // Only 3 rows tall (rows 2..5 centered around y=3) and 22 cols wide
+        assert_eq!(buf.cell((0, 0)).unwrap().bg, Color::Reset);
+        assert_eq!(buf.cell((22, 3)).unwrap().bg, Color::Reset);
+        // 2-cell metal plug on the center row (y=3), not on rows 2 or 4
+        assert_eq!(buf.cell((0, 3)).unwrap().bg, METAL);
+        assert_eq!(buf.cell((1, 3)).unwrap().bg, METAL);
+        assert_eq!(buf.cell((0, 2)).unwrap().bg, Color::Reset);
+        assert_eq!(buf.cell((0, 4)).unwrap().bg, Color::Reset);
+        // Body starts at x=2 and spans 20 cells (x=2..22)
+        assert_eq!(buf.cell((2, 2)).unwrap().bg, Color::Rgb(44, 48, 58));
+        assert_eq!(buf.cell((21, 2)).unwrap().bg, Color::Rgb(44, 48, 58));
     }
 }
