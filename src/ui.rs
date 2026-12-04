@@ -3542,6 +3542,8 @@ fn slot_key(s: &SlotDef) -> String {
 
 /// Several soldered parts sharing one area (catch-all slot): one chip each.
 /// A short chip label for a catch-all device ("Audio device" → "Audio").
+/// Unassigned or generic PCI classes fall back to the device's name so the
+/// chip shows whatever fits (e.g. "Realtek RTS525A PCI Express…").
 fn short_label(p: &Part) -> String {
     let t = if p.tag.is_empty() { &p.title } else { &p.tag };
     let l = t.to_lowercase();
@@ -3564,29 +3566,37 @@ fn short_label(p: &Part) -> String {
         ("non-volatile", "NVMe"),
         ("sata", "SATA"),
     ];
-    pick.iter()
-        .find(|(k, _)| l.contains(k))
-        .map(|(_, v)| v.to_string())
-        .unwrap_or_else(|| t.split_whitespace().next().unwrap_or("Chip").to_string())
+    if let Some((_, v)) = pick.iter().find(|(k, _)| l.contains(k)) {
+        return v.to_string();
+    }
+    if (p.tag.is_empty()
+        || l.starts_with("unassigned")
+        || l == "pci device"
+        || l.starts_with("unknown"))
+        && !p.title.is_empty()
+    {
+        return p.title.clone();
+    }
+    t.split_whitespace().next().unwrap_or("Chip").to_string()
 }
 
 /// Several soldered parts sharing one area (catch-all slot): a grid of
-/// chips kept roughly square, each labelled and clickable; pinned packages
-/// when there's room, one-line badges when there isn't.
+/// chips, preferring pinned packages wide enough for their labels.
 fn draw_chip_group(cv: &mut Cv, r: Rect, ps: &[&Part], app: &App, hits: &mut Vec<(Rect, String)>) {
     let n = ps.len() as u16;
     if n == 0 || r.width == 0 || r.height == 0 {
         return;
     }
-    // columns × rows: the layout whose cells come closest to square
-    // (two columns per row, as cells are tall), favouring bigger cells
+    // columns × rows: prefer layouts where every chip fits a pinned package
+    // (3+ rows tall, 5+ cols wide) and maximize chip width for readable names
     let (cols, rows) = (1..=n)
         .map(|c| (c, n.div_ceil(c)))
         .filter(|&(c, rw)| rw <= r.height && c <= r.width)
         .max_by_key(|&(c, rw)| {
             let cw = (r.width + 1) / c - 1;
             let ch = (r.height + 1) / rw - 1;
-            (cw / 2).min(ch.max(1)) * 100 + cw.min(ch * 2)
+            let framed = (ch >= 3 && cw >= 5) as u16;
+            (framed, ch.min(3), cw)
         })
         .unwrap_or((n.min(r.width.max(1)), 1));
     let cw = ((r.width + 1) / cols).max(2) - 1;
@@ -4381,6 +4391,17 @@ mod bar_tests {
         .map(|t| short_label(&p(t)))
         .collect();
         assert_eq!(labels, ["Audio", "USB", "SMBus", "Sys"]);
+
+        let mut unassigned = Part::new(
+            "pci:0000:01:00.0",
+            Kind::Pci,
+            "Realtek RTS525A PCI Express Card Reader",
+        );
+        unassigned.tag = "Unassigned class [ff00]".into();
+        assert_eq!(
+            short_label(&unassigned),
+            "Realtek RTS525A PCI Express Card Reader"
+        );
     }
 
     #[test]
