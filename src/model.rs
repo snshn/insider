@@ -147,6 +147,11 @@ pub struct Part {
     /// drive's capacity (128 GB, not the 116 GiB of its filesystem), the RAM
     /// installed (32 GB, not the 30.x GiB the OS can use).
     pub capacity: Option<f64>,
+    /// This module's own size in bytes when it shares a pool with other
+    /// modules (e.g. an 8 GiB SODIMM in a 16 GiB system). When smaller than
+    /// `capacity`, the UI splits usage across modules and shows the system
+    /// total underneath.
+    pub module_capacity: Option<f64>,
     /// Fan PWM duty cycle, 0..1.
     pub pwm: Option<f64>,
     /// Memory (configured, rated) speed in MT/s.
@@ -184,6 +189,7 @@ impl Part {
             usage: None,
             io_max: None,
             capacity: None,
+            module_capacity: None,
             pwm: None,
             speed: None,
         }

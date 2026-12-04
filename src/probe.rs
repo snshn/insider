@@ -1509,6 +1509,7 @@ impl Prober {
                     .filter_map(|m| m.size)
                     .sum();
                 p.capacity = (installed > 0).then_some(installed as f64);
+                p.module_capacity = m.size.map(|s| s as f64);
                 p.prop(
                     "System RAM in use",
                     format!("{} of {} ({pct:.0}%)", fmt_bin(used), fmt_bin(total)),

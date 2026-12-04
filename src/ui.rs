@@ -1187,11 +1187,21 @@ fn draw_dimm(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
         n,
     );
     with_bars(cv, bars_r, p, 0);
-    let below = Rect {
+    let mut below = Rect {
         y: rest.y + n,
         height: rest.height - n,
         ..rest
     };
+    if below.height > 0 {
+        if let Some(tot) = dimm_total_line(p, below.width) {
+            cv.ctext(below, below.y as i32, &tot, Style::new().fg(Color::White));
+            below = Rect {
+                y: below.y + 1,
+                height: below.height - 1,
+                ..below
+            };
+        }
+    }
     if ctx.mode == Mode::Pic && below.height > 0 {
         text_block(cv, below, std::slice::from_ref(&p.title), Color::White);
     }
@@ -2077,6 +2087,40 @@ fn level_of(p: &Part) -> Option<f64> {
     })
 }
 
+/// When a RAM module is one of several sharing system memory, splits the
+/// system usage proportionally to this module's size:
+/// `(mod_used, mod_cap, total_used, total_cap, frac)`.
+fn dimm_split(p: &Part) -> Option<(f64, f64, f64, f64, f64)> {
+    let (u, t) = p.usage.filter(|u| u.1 > 0.0)?;
+    let total_cap = p.capacity.filter(|c| *c >= t * 0.9).unwrap_or(t);
+    let mod_cap = p
+        .module_capacity
+        .filter(|&mc| mc > 0.0 && mc < total_cap * 0.99)?;
+    let frac = (u / t).clamp(0.0, 1.0);
+    let mod_used = u * (mod_cap / total_cap);
+    Some((mod_used, mod_cap, u, total_cap, frac))
+}
+
+/// System-wide RAM summary shown underneath a split module's bar, e.g.
+/// "Total: 3.8/16 GB (24%)".
+fn dimm_total_line(p: &Part, width: u16) -> Option<String> {
+    let (_, _, u, total_cap, f) = dimm_split(p)?;
+    let full = format!(
+        "Total: {} ({:.0}%)",
+        fmt_used(u, total_cap, true),
+        f * 100.0
+    );
+    if full.chars().count() as u16 <= width {
+        return Some(full);
+    }
+    let compact = format!("{} ({:.0}%)", fmt_used(u, total_cap, true), f * 100.0);
+    if compact.chars().count() as u16 <= width {
+        Some(compact)
+    } else {
+        Some(full)
+    }
+}
+
 /// The gauges a part gets, in drawing order, one row each.
 fn bars_for(p: &Part) -> Vec<Row> {
     let mut v: Vec<Row> = Vec::new();
@@ -2151,8 +2195,19 @@ fn bars_for(p: &Part) -> Vec<Row> {
             }
         }
         Kind::Dimm => {
-            // "DDR4: 7.5/32GB (25%)"
-            if let Some((u, t)) = p.usage.filter(|u| u.1 > 0.0) {
+            if let Some((mu, mc, _, _, f)) = dimm_split(p) {
+                // Multi-module RAM: per-module share without percentage
+                // ("DDR4: 1.9/8 GB"); the total with percentage goes below.
+                let s = fmt_used(mu, mc, true);
+                v.push(one(Bar {
+                    frac: f,
+                    text: format!("{}: {s}", mem_type(p)),
+                    short: s,
+                    color: BAR_USED,
+                    ..Default::default()
+                }));
+            } else if let Some((u, t)) = p.usage.filter(|u| u.1 > 0.0) {
+                // Single module or unified memory: "DDR4: 7.5/32 GB (25%)"
                 let mut b = used(u, t, true);
                 b.text = format!("{}: {}", mem_type(p), b.text);
                 b.short = format!("{}: {}", mem_type(p), b.short);
@@ -4579,6 +4634,22 @@ mod bar_tests {
         d.capacity = Some(32.0 * gi);
         d.speed = Some((2666.0, 3200.0));
         assert_eq!(texts(&d), [vec!["DDR4: 3.8/32 GB (12%)"]]);
+        assert_eq!(dimm_total_line(&d, 24), None);
+        // multi-module RAM: per-module share without %, total with % underneath
+        let mut d2 = Part::new("d2", Kind::Dimm, "RAM");
+        d2.tag = "8G DDR4".into();
+        d2.usage = Some((4.0 * gi, 15.4 * gi));
+        d2.capacity = Some(16.0 * gi);
+        d2.module_capacity = Some(8.0 * gi);
+        assert_eq!(texts(&d2), [vec!["DDR4: 2.0/8 GB"]]);
+        assert_eq!(
+            dimm_total_line(&d2, 24).as_deref(),
+            Some("Total: 4.0/16 GB (26%)")
+        );
+        assert_eq!(
+            dimm_total_line(&d2, 18).as_deref(),
+            Some("4.0/16 GB (26%)")
+        );
         // a GPU's VRAM, by type
         let mut g = Part::new("g", Kind::Gpu, "NVIDIA GeForce RTX 2080 with Max-Q Design");
         g.usage = Some((6.0 * gi, 8.0 * gi));

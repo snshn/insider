@@ -1658,6 +1658,7 @@ fn dimms(inv: &Inventory, mem_use: Option<(u64, u64)>) -> Vec<Part> {
             }
             p.metric(p.tag.clone());
             usage(&mut p);
+            p.module_capacity = Some(size as f64);
             p.prop("Size", fmt_bin(size));
             p.opt("Type", ty);
             p.opt(
