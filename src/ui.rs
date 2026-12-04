@@ -513,10 +513,7 @@ impl Xf {
         )
     }
     fn slot(&self, si: usize) -> Rect {
-        self.placed
-            .get(si)
-            .and_then(|r| *r)
-            .unwrap_or_default()
+        self.placed.get(si).and_then(|r| *r).unwrap_or_default()
     }
 }
 
@@ -540,9 +537,9 @@ fn hidden_slots(b: &BoardDef, asg: &Assignment, parts: &[Part]) -> Vec<bool> {
         s.kind() == Kind::Gpu
             && nested_in(b, s).is_some()
             && asg.slots[si].iter().any(|&i| parts[i].present)
-    }) || parts.iter().any(|p| {
-        p.present && p.kind == Kind::Gpu && p.bind.iter().any(|k| k == "integrated")
-    });
+    }) || parts
+        .iter()
+        .any(|p| p.present && p.kind == Kind::Gpu && p.bind.iter().any(|k| k == "integrated"));
     b.slots
         .iter()
         .enumerate()
@@ -568,9 +565,7 @@ fn layout_geoms(b: &BoardDef, hidden: &[bool]) -> Vec<Geom> {
     let parent_of: Vec<Option<usize>> = b
         .slots
         .iter()
-        .map(|t| {
-            nested_in(b, t).and_then(|p| b.slots.iter().position(|s| std::ptr::eq(s, p)))
-        })
+        .map(|t| nested_in(b, t).and_then(|p| b.slots.iter().position(|s| std::ptr::eq(s, p))))
         .collect();
 
     for gi in 0..b.slots.len() {
@@ -598,10 +593,7 @@ fn layout_geoms(b: &BoardDef, hidden: &[bool]) -> Vec<Geom> {
             .filter(|&i| {
                 !is_hidden(i)
                     && parent_of[i].is_none()
-                    && !matches!(
-                        b.slots[i].kind(),
-                        Kind::Usb | Kind::Connector | Kind::Rj45
-                    )
+                    && !matches!(b.slots[i].kind(), Kind::Usb | Kind::Connector | Kind::Rj45)
                     && geoms[i].0 >= g_right
                     && geoms[i].1 < gy + gh
                     && geoms[i].1 + geoms[i].3 > gy
@@ -1615,11 +1607,7 @@ fn draw_usb_device(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
         h,
     );
     let plug_w = 2.min(m.width / 3);
-    let plug_h = if m.height <= 3 {
-        1
-    } else {
-        (m.height + 2) / 3
-    };
+    let plug_h = if m.height <= 3 { 1 } else { (m.height + 2) / 3 };
     let plug_y = m.y + (m.height / 2).saturating_sub(plug_h / 2);
     // plug faces the board: right edge for the left column, left edge otherwise
     let (plug, body) = if ctx.align <= 0 {
@@ -4586,9 +4574,15 @@ mod bar_tests {
         assert!(!hidden[igi], "present igpu must stay visible");
 
         let geoms = layout_geoms(b, &hidden);
-        assert!(geoms[ci].2 > b.slots[ci].w, "cpu0 should widen into freed space");
+        assert!(
+            geoms[ci].2 > b.slots[ci].w,
+            "cpu0 should widen into freed space"
+        );
         assert!(geoms[igi].2 > b.slots[igi].w, "igpu should widen with cpu0");
-        assert!(geoms[chi].2 > b.slots[chi].w, "chips should widen into freed space");
+        assert!(
+            geoms[chi].2 > b.slots[chi].w,
+            "chips should widen into freed space"
+        );
 
         // No visible top-level slots touch at any standard terminal size
         for (w, h) in [(120, 35), (200, 50), (320, 90)] {
@@ -4629,7 +4623,10 @@ mod bar_tests {
         with_dgpu.push(Part::new("gpu:1", Kind::Gpu, "NVIDIA RTX 2060"));
         let asg2 = assign(b, &with_dgpu);
         let hidden2 = hidden_slots(b, &asg2, &with_dgpu);
-        assert!(!hidden2[gi], "gpu0 must stay visible when a discrete GPU is present");
+        assert!(
+            !hidden2[gi],
+            "gpu0 must stay visible when a discrete GPU is present"
+        );
     }
 
     #[test]
@@ -4711,10 +4708,7 @@ mod bar_tests {
             dimm_total_line(&d2, 24).as_deref(),
             Some("Total: 4.0/16 GB (26%)")
         );
-        assert_eq!(
-            dimm_total_line(&d2, 18).as_deref(),
-            Some("4.0/16 GB (26%)")
-        );
+        assert_eq!(dimm_total_line(&d2, 18).as_deref(), Some("4.0/16 GB (26%)"));
         // a GPU's VRAM, by type
         let mut g = Part::new("g", Kind::Gpu, "NVIDIA GeForce RTX 2080 with Max-Q Design");
         g.usage = Some((6.0 * gi, 8.0 * gi));
