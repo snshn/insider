@@ -1223,6 +1223,7 @@ fn dimms(inv: &Json, live: &Json) -> Vec<Part> {
             let pct = 100.0 * used as f64 / total.max(1) as f64;
             p.usage = Some((used as f64, total as f64)); // system-wide, drawn as bars
             p.capacity = (installed > 0.0).then_some(installed);
+            p.module_capacity = size.map(|s| s as f64);
             p.prop(
                 "System RAM in use",
                 format!("{} of {} ({pct:.0}%)", fmt_bin(used), fmt_bin(total)),
