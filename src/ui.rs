@@ -1838,10 +1838,12 @@ fn draw_fan(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
             None => ctx.label.to_string(),
         };
         match p.and_then(|p| p.pwm) {
-            // PWM duty as a bar, the speed on it
+            // PWM duty as a bar, the speed on it; dark text over the bright
+            // fill (red/orange/yellow/green) keeps the RPM readable
             Some(d) if inner.width >= 6 => {
                 let mut b = load_bar(d);
                 b.text = s;
+                b.fill_fg = Some(Color::Rgb(0, 0, 0));
                 draw_bar(cv, Rect::new(inner.x, y as u16, inner.width, 1), &b);
             }
             _ => cv.ctext(inner, y, &s, Style::new().fg(DIMTXT)),
@@ -1953,6 +1955,9 @@ struct Bar {
     text: String,
     short: String,
     color: Color,
+    /// Foreground colour over the filled portion of the bar (defaults to `HI`;
+    /// cells over the dark unfilled track stay `HI`).
+    fill_fg: Option<Color>,
     /// A letter at the left end ("R", "W", "D", "U"); the value then sits
     /// at the right end, so neither moves as the numbers change.
     lead: &'static str,
@@ -2151,6 +2156,7 @@ fn bars_for(p: &Part) -> Vec<Row> {
             text: fmt_rate(val),
             short: fmt_rate_short(val),
             color,
+            fill_fg: None,
             lead,
         };
         // drives read and write, network cards download and upload
@@ -2294,7 +2300,13 @@ fn draw_bar(cv: &mut Cv, row: Rect, b: &Bar) {
     };
     let w = (text.chars().count() as u16).min(row.width);
     let x = row.x + (row.width - w) / 2;
-    cv.text(x as i32, row.y as i32, text, w as i32, Style::new().fg(HI));
+    let fill_end = row.x + fill;
+    let fill_fg = b.fill_fg.unwrap_or(HI);
+    for (i, ch) in trunc(text, w as usize).chars().enumerate() {
+        let cx = x + i as u16;
+        let fg = if cx < fill_end { fill_fg } else { HI };
+        cv.put(cx as i32, row.y as i32, ch, Style::new().fg(fg));
+    }
 }
 
 /// A row of gauges: each gets a share of the width by its weight, with a
@@ -4684,5 +4696,43 @@ mod bar_tests {
         assert_eq!(texts(&s), [vec!["40%"]]);
         assert_eq!(bars_for(&s)[0][0].0.color, BAR_USED);
         assert!(bars_for(&Part::new("f", Kind::Fan, "Fan")).is_empty());
+    }
+
+    #[test]
+    fn fan_rpm_bar_uses_black_text_on_fill_and_white_on_track() {
+        let area = Rect::new(0, 0, 14, 1);
+        let mut buf = Buffer::empty(area);
+        let mut b = load_bar(0.5);
+        b.text = "4631 RPM".into();
+        b.fill_fg = Some(Color::Rgb(0, 0, 0));
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_bar(&mut cv, area, &b);
+        }
+        // "4631 RPM" (8 chars) is centered at x = 3..11; fill covers x = 0..7
+        assert_eq!(buf.cell((3, 0)).unwrap().fg, Color::Rgb(0, 0, 0));
+        assert_eq!(buf.cell((6, 0)).unwrap().fg, Color::Rgb(0, 0, 0));
+        assert_eq!(buf.cell((7, 0)).unwrap().fg, HI);
+        assert_eq!(buf.cell((10, 0)).unwrap().fg, HI);
+
+        // At 100% PWM (red), the entire RPM label is black-on-red
+        let mut buf_full = Buffer::empty(area);
+        let mut b_full = load_bar(1.0);
+        b_full.text = "4631 RPM".into();
+        b_full.fill_fg = Some(Color::Rgb(0, 0, 0));
+        {
+            let mut cv = Cv {
+                buf: &mut buf_full,
+                clip: area,
+            };
+            draw_bar(&mut cv, area, &b_full);
+        }
+        for x in 3..11 {
+            assert_eq!(buf_full.cell((x, 0)).unwrap().fg, Color::Rgb(0, 0, 0));
+            assert_eq!(buf_full.cell((x, 0)).unwrap().bg, load_color(1.0));
+        }
     }
 }
