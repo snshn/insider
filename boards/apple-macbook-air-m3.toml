@@ -33,10 +33,10 @@ board_name = "Mac15,13"   # 15-inch
 [[slot]]
 id = "camera"
 kind = "camera"
-x = 27
+x = 20
 y = 0
-w = 10
-h = 2
+w = 16
+h = 3
 link = "camc"
 label = "Camera"
 
@@ -54,9 +54,9 @@ label = "Mic"
 id = "screen"
 kind = "display"
 x = 0
-y = 3
+y = 4
 w = 64
-h = 21
+h = 20
 soldered = true
 bind = ["internal"]
 link = "edp"
