@@ -27,9 +27,9 @@ pcb = { x = 68, y = 10, w = 92, h = 32 }
 id = "camera"
 kind = "camera"
 x = 8
-y = 1
-w = 26
-h = 1
+y = 0
+w = 24
+h = 3
 link = "camc"
 label = "Camera"
 
@@ -379,9 +379,9 @@ label = "USB-C"
 [[slot]]
 id = "adapter"
 kind = "power"
-x = 140
+x = 138
 y = 44
-w = 16
+w = 18
 h = 4
 link = "dcin"
 label = "Power Source"
