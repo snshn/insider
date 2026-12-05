@@ -1004,7 +1004,7 @@ fn title_bar(
     let x0 = r.x as i32 + inset;
     let x1 = r.x as i32 + r.width as i32 - inset; // exclusive
                                                   // tight (a small chip): drop the spaces before cutting the name
-    let need = label.chars().count() + temp.map_or(0, |t| fmt_temp(t).chars().count() + 1) + 4;
+    let need = label.chars().count() + 2 + temp.map_or(0, |t| fmt_temp(t).chars().count() + 3);
     if framed && need as i32 > x1 - x0 {
         pad = "";
     }
@@ -1014,7 +1014,8 @@ fn title_bar(
     let lab = format!("{pad}{label}{pad}");
     let tmp = temp.map(|t| (format!("{pad}{}{pad}", fmt_temp(t)), t));
     let tw = tmp.as_ref().map_or(0, |(s, _)| s.chars().count() as i32);
-    let lw = (lab.chars().count() as i32).min(x1 - x0 - tw - 1).max(0);
+    let gap = (tw > 0) as i32;
+    let lw = (lab.chars().count() as i32).min(x1 - x0 - tw - gap).max(0);
     if lw > 0 && !label.is_empty() {
         cv.text(x0, y, &lab, lw, st.add_modifier(Modifier::BOLD));
     }
@@ -1883,7 +1884,19 @@ fn display_panel(r: Rect) -> Rect {
 
 fn draw_display(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
     cv.bg(r, Color::Rgb(16, 16, 18));
+    let framed = r.height >= 3 && r.width >= 4;
     cv.frame(r, &ROUND, edge_style(ctx.sel));
+    if framed {
+        title_bar(
+            cv,
+            r,
+            ctx.label,
+            None,
+            p.and_then(|p| p.temp),
+            Style::new().fg(Color::White),
+            true,
+        );
+    }
     let panel = display_panel(r);
     let l = p.and_then(|p| p.level).unwrap_or(0.5);
     let glow = |a: f64, b: f64| (a + b * l) as u8;
@@ -1896,6 +1909,7 @@ fn draw_display(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
             v
         }
         Some(p) => vec![p.tag.clone()],
+        None if framed => vec!["no data".into()],
         None => vec![ctx.label.to_string(), "no data".into()],
     };
     text_block(cv, panel, &lines, Color::White);
@@ -2479,7 +2493,7 @@ fn draw_chip(cv: &mut Cv, r: Rect, kind: Kind, p: Option<&Part>, ctx: &Ctx) {
     let body = inner;
     // the name and temperature (and a headline reading: clock, power) on
     // the top border, title-bar style, leaving the inside for the rest
-    let header = ctx.mode == Mode::Board && (framed || ctx.packaged) && kind != Kind::Battery;
+    let header = ctx.mode == Mode::Board && (framed || ctx.packaged);
     let (head, rest) = p.map(head_metric).unwrap_or_default();
     if header {
         // inside a package, write on the package's border just above
@@ -2839,11 +2853,21 @@ fn draw_keyboard(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
     let framed = r.height >= 3 && r.width >= 8;
     if framed {
         cv.frame(r, &ROUND, edge_style(ctx.sel));
+        title_bar(
+            cv,
+            r,
+            ctx.label,
+            None,
+            p.and_then(|p| p.temp),
+            Style::new().fg(Color::White),
+            true,
+        );
     }
     let k = if framed { shrink(r) } else { r };
     let Some(p) = p.filter(|p| p.present) else {
         let st = Style::new().fg(DIMTXT);
-        cv.ctext(k, (k.y + k.height / 2) as i32, ctx.label, st);
+        let msg = if framed { "no data" } else { ctx.label };
+        cv.ctext(k, (k.y + k.height / 2) as i32, msg, st);
         return;
     };
     let l = p.level.unwrap_or(0.0);
@@ -3080,6 +3104,16 @@ fn draw_power(cv: &mut Cv, r: Rect, p: &Part, slot: Option<&SlotDef>, ctx: &Ctx)
             Style::new().fg(lighten(body, 50))
         },
     );
+    let header_label = if psu { "PSU" } else { ctx.label };
+    title_bar(
+        cv,
+        r,
+        header_label,
+        None,
+        p.temp,
+        Style::new().fg(ink).bg(body),
+        true,
+    );
     let mut inner = Rect::new(
         r.x + 1,
         r.y + 1,
@@ -3113,7 +3147,8 @@ fn draw_power(cv: &mut Cv, r: Rect, p: &Part, slot: Option<&SlotDef>, ctx: &Ctx)
             inner.height,
         );
     }
-    // text: title, readings (or the layout's rating), state with an LED
+    // text: model (when distinct from the border label), readings (or the
+    // layout's rating), state with an LED
     let readings = if on && !p.metrics.is_empty() {
         p.metrics.join(" · ")
     } else if on {
@@ -3129,30 +3164,34 @@ fn draw_power(cv: &mut Cv, r: Rect, p: &Part, slot: Option<&SlotDef>, ctx: &Ctx)
         _ if psu => (LED_LINK, "On"),
         _ => (LED_LINK, "Connected"),
     };
-    let title = if psu {
-        "PSU".to_string()
-    } else {
-        p.title.clone()
-    };
+    let model = (!psu && !p.title.eq_ignore_ascii_case(header_label)).then(|| p.title.clone());
     let bold = Style::new().fg(ink).add_modifier(Modifier::BOLD);
-    // the LED leads the status line, which shows the readings when there's
-    // no room for both: title / readings / ● state, or title / ● readings
     let rows = inner.height as usize;
     let mut lines: Vec<(String, Style, bool)> = Vec::new();
-    match (rows, readings.is_empty()) {
-        (0, _) => {}
-        (1, _) => lines.push((format!("● {title}"), bold, true)),
-        (2, false) => {
-            lines.push((title, bold, false));
-            lines.push((format!("● {readings}"), Style::new().fg(ink), true));
+    match rows {
+        0 => {}
+        1 => {
+            if !readings.is_empty() {
+                lines.push((format!("● {readings}"), Style::new().fg(ink), true));
+            } else {
+                lines.push((format!("● {state}"), Style::new().fg(DIMTXT), true));
+            }
         }
-        (_, true) => {
-            lines.push((title, bold, false));
+        2 => {
+            if !readings.is_empty() {
+                lines.push((readings, Style::new().fg(ink), false));
+            } else if let Some(m) = model {
+                lines.push((m, bold, false));
+            }
             lines.push((format!("● {state}"), Style::new().fg(DIMTXT), true));
         }
         _ => {
-            lines.push((title, bold, false));
-            lines.push((readings, Style::new().fg(ink), false));
+            if let Some(m) = model {
+                lines.push((m, bold, false));
+            }
+            if !readings.is_empty() {
+                lines.push((readings, Style::new().fg(ink), false));
+            }
             lines.push((format!("● {state}"), Style::new().fg(DIMTXT), true));
         }
     }
@@ -3174,6 +3213,16 @@ fn draw_speaker(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
     let framed = r.height >= 3 && r.width >= 5;
     if framed {
         cv.frame(r, &ROUND, edge_style(ctx.sel));
+        let lab = fit_label(ctx.label, r.width.saturating_sub(4));
+        title_bar(
+            cv,
+            r,
+            &lab,
+            None,
+            p.temp,
+            Style::new().fg(Color::White),
+            true,
+        );
     }
     let inner = if framed { shrink(r) } else { r };
     // grille
@@ -3185,12 +3234,7 @@ fn draw_speaker(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
     }
     let muted = p.metrics.first().is_some_and(|m| m == "muted");
     if let (Some(l), false, true) = (level_of(p), muted, inner.width >= 6) {
-        // which speaker ("Speaker (L)"), right above its volume, mid-way
-        let y = inner.y + (inner.height / 2).max(1).min(inner.height - 1);
-        let st = Style::new().fg(Color::Rgb(200, 200, 206)).bg(c);
-        if y > inner.y {
-            cv.ctext(inner, y as i32 - 1, &fit_label(ctx.label, inner.width), st);
-        }
+        let y = inner.y + inner.height / 2;
         let row = Rect::new(inner.x + 1, y, inner.width - 2, 1);
         draw_bar(cv, row, &level_bar(l));
     } else if let Some(v) = p.metrics.first() {
@@ -4821,5 +4865,104 @@ mod bar_tests {
         // Body starts at x=2 and spans 20 cells (x=2..22)
         assert_eq!(buf.cell((2, 2)).unwrap().bg, Color::Rgb(44, 48, 58));
         assert_eq!(buf.cell((21, 2)).unwrap().bg, Color::Rgb(44, 48, 58));
+    }
+
+    fn row_text(buf: &Buffer, y: u16, w: u16) -> String {
+        (0..w)
+            .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn peripheral_top_left_labels() {
+        let mk_ctx = |label: &'static str| Ctx {
+            mode: Mode::Board,
+            sel: false,
+            label,
+            edge: Edge::Left,
+            align: 0,
+            t: 0.0,
+            extra: None,
+            packaged: false,
+            foot: 0,
+        };
+
+        // Screen
+        let area = Rect::new(0, 0, 30, 10);
+        let mut buf = Buffer::empty(area);
+        let scr = Part::new("disp:0", Kind::Display, "BOE Panel");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_display(&mut cv, area, Some(&scr), &mk_ctx("Screen"));
+        }
+        assert!(row_text(&buf, 0, 30).contains(" Screen "));
+
+        // Keyboard
+        let area = Rect::new(0, 0, 50, 8);
+        let mut buf = Buffer::empty(area);
+        let kb = Part::new("keyboard", Kind::Keyboard, "Built-in keyboard");
+        let ctx = mk_ctx("Keyboard");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_keyboard(&mut cv, area, Some(&kb), &ctx);
+        }
+        assert!(row_text(&buf, 0, 50).contains(" Keyboard "));
+
+        // Speaker (L) on top border, not repeated inside
+        let area = Rect::new(0, 0, 17, 6);
+        let mut buf = Buffer::empty(area);
+        let mut spk = Part::new("speaker:l", Kind::Speaker, "Speaker (left)");
+        spk.metrics = vec!["100%".into()];
+        let ctx = mk_ctx("Speaker (L)");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_speaker(&mut cv, area, &spk, &ctx);
+        }
+        assert!(row_text(&buf, 0, 17).contains("Speaker (L)"));
+        for y in 1..5 {
+            assert!(!row_text(&buf, y, 17).contains("Speaker"));
+        }
+
+        // Battery
+        let area = Rect::new(0, 0, 40, 6);
+        let mut buf = Buffer::empty(area);
+        let mut bat = Part::new("bat:0", Kind::Battery, "SMP DELL");
+        bat.level = Some(0.85);
+        let ctx = mk_ctx("Battery");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_chip(&mut cv, area, Kind::Battery, Some(&bat), &ctx);
+        }
+        assert!(row_text(&buf, 0, 40).contains(" Battery "));
+
+        // Power Source on top border, status inside without repeating title
+        let area = Rect::new(0, 0, 18, 4);
+        let mut buf = Buffer::empty(area);
+        let mut pwr = Part::new("power", Kind::Power, "Power source");
+        pwr.online = Some(true);
+        let ctx = mk_ctx("Power Source");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_power(&mut cv, area, &pwr, None, &ctx);
+        }
+        assert!(row_text(&buf, 0, 18).contains(" Power Source "));
+        assert!(row_text(&buf, 1, 18).contains("Connected"));
+        assert!(!row_text(&buf, 1, 18).contains("Power Source"));
+        assert!(!row_text(&buf, 2, 18).contains("Power Source"));
     }
 }

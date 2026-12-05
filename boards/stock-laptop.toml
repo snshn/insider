@@ -379,9 +379,9 @@ label = "USB-C"
 [[slot]]
 id = "adapter"
 kind = "power"
-x = 140
+x = 138
 y = 44
-w = 16
+w = 18
 h = 4
 link = "dcin"
 label = "Power Source"
