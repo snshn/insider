@@ -1356,117 +1356,73 @@ fn draw_m2(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx, wifi: bool) {
     }
 }
 
-/// Seated, a camera is a one-row strip: "Camera", the lens, its maker,
-/// and a red "rec" LED blinking slowly while something records.
-fn draw_camera_strip(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
-    cv.bg(r, GREEN_PCB);
-    let y = (r.y + r.height / 2) as i32;
-    let prop = |k: &str| {
-        p.and_then(|p| p.props.iter().find(|(a, _)| a == k))
-            .map(|(_, v)| v.clone())
-    };
-    let maker = prop("Manufacturer")
-        .and_then(|m| m.split_whitespace().next().map(String::from))
-        .unwrap_or_default();
-    let rec = prop("In use").is_some_and(|v| v == "yes");
-    // what fits: "Camera ◉ Maker", "Camera ◉", "Cam ◉", "◉"
-    let w = r.width as usize;
-    let fits =
-        |n: &str, m: &str| n.chars().count() + 5 + m.chars().count() + 2 * rec as usize + 2 <= w;
-    let (name, maker) = if fits("Camera", &maker) {
-        ("Camera", maker.as_str())
-    } else if fits("Camera", "") {
-        ("Camera", "")
-    } else if fits("Cam", "") {
-        ("Cam", "")
-    } else {
-        ("", "")
-    };
-    let st = Style::new().fg(Color::White).bg(GREEN_PCB);
-    let mut x = r.x as i32 + 1;
-    if !name.is_empty() {
-        cv.text(
-            x,
-            y,
-            name,
-            name.len() as i32,
-            st.add_modifier(Modifier::BOLD),
-        );
-        x += name.len() as i32 + 1;
-    } else {
-        x = r.x as i32 + r.width as i32 / 2 - 1;
-    }
-    // the sensor with its lens
-    cv.text(x, y, " ", 1, Style::new().bg(CHIP));
-    cv.put(
-        x + 1,
-        y,
-        '◉',
-        Style::new().fg(Color::Rgb(70, 85, 140)).bg(CHIP),
-    );
-    cv.text(x + 2, y, " ", 1, Style::new().bg(CHIP));
-    x += 4;
-    if !maker.is_empty() {
-        cv.text(x, y, maker, maker.chars().count() as i32, st);
-    }
-    if rec && (ctx.t % 2.0) < 1.0 {
-        let lx = r.x as i32 + r.width as i32 - 2;
-        cv.put(
-            lx,
-            y,
-            '●',
-            Style::new().fg(Color::Rgb(235, 40, 40)).bg(GREEN_PCB),
-        );
-    }
-    if ctx.sel {
-        cv.corners(r);
-    }
-}
-
+/// A camera box: "Camera" in the top-left border, a black-background blue lens
+/// in the middle, and an activity LED beside it (dark when idle, red when active).
 fn draw_camera(cv: &mut Cv, r: Rect, p: Option<&Part>, ctx: &Ctx) {
-    if ctx.mode == Mode::Board && r.height <= 2 {
-        return draw_camera_strip(cv, r, p, ctx);
+    let body = Color::Rgb(26, 26, 30);
+    let lens_bg = Color::Rgb(0, 0, 0);
+    let lens_fg = Color::Rgb(70, 130, 230);
+    let active = p.is_some_and(|p| p.props.iter().any(|(k, v)| k == "In use" && v == "yes"));
+    let led_c = if active {
+        if (ctx.t % 2.0) < 1.0 {
+            Color::Rgb(235, 45, 45)
+        } else {
+            Color::Rgb(155, 30, 30)
+        }
+    } else {
+        Color::Rgb(58, 58, 64)
+    };
+
+    let framed = r.height >= 3 && r.width >= 6;
+    cv.bg(r, body);
+    if framed {
+        cv.frame(r, &ROUND, edge_style(ctx.sel));
+        let lab = fit_label(ctx.label, r.width.saturating_sub(4));
+        let st = Style::new().fg(Color::White);
+        title_bar(cv, r, &lab, None, p.and_then(|p| p.temp), st, true);
     }
-    let m = aspect(r, 6.0, ctx.align);
-    cv.bg(m, GREEN_PCB);
-    let (cx, cy) = (m.x + m.width / 2, m.y + m.height / 2);
-    let sensor = if m.width >= 9 && m.height >= 3 {
+    let inner = if framed { shrink(r) } else { r };
+    if inner.width == 0 || inner.height == 0 {
+        if ctx.sel && !framed {
+            cv.corners(r);
+        }
+        return;
+    }
+    let (cx, cy) = (inner.x + inner.width / 2, inner.y + inner.height / 2);
+    let sensor = if inner.width >= 5 && inner.height >= 3 {
         Rect::new(cx - 2, cy - 1, 5, 3)
-    } else if m.width >= 5 {
+    } else if inner.width >= 3 {
         Rect::new(cx - 1, cy, 3, 1)
     } else {
         Rect::new(cx, cy, 1, 1)
     };
-    cv.bg(sensor, CHIP);
-    cv.put(
-        cx as i32,
-        cy as i32,
-        '◉',
-        Style::new().fg(Color::Rgb(70, 85, 140)).bg(CHIP),
-    );
-    // "Camera" (or "Cam") in the board's top-left corner, clear of the sensor
-    if ctx.mode == Mode::Board && m.height >= 2 && sensor.y > m.y {
-        let name = fit_label("Camera", m.width.saturating_sub(2));
-        let st = Style::new()
-            .fg(Color::White)
-            .bg(GREEN_PCB)
-            .add_modifier(Modifier::BOLD);
-        cv.text(m.x as i32 + 1, m.y as i32, &name, m.width as i32 - 1, st);
+    cv.bg(sensor, lens_bg);
+    let lens_st = Style::new().fg(lens_fg).bg(lens_bg);
+    cv.put(cx as i32, cy as i32, '◉', lens_st);
+    let lx = if sensor.x + sensor.width + 1 < inner.x + inner.width {
+        Some(sensor.x + sensor.width + 1)
+    } else if inner.x + inner.width > sensor.x + sensor.width {
+        Some(inner.x + inner.width - 1)
+    } else {
+        None
+    };
+    if let Some(lx) = lx {
+        let led_st = Style::new().fg(led_c).bg(body);
+        cv.put(lx as i32, cy as i32, '●', led_st);
     }
-    if ctx.mode == Mode::Pic && m.height >= 3 && m.width >= 14 {
-        let label = p
-            .map(|p| p.tag.clone())
-            .unwrap_or_else(|| ctx.label.to_string());
-        cv.text(
-            m.x as i32 + 1,
-            cy as i32,
-            &label,
-            (sensor.x - m.x - 1) as i32,
-            Style::new().fg(Color::White),
-        );
-    }
-    if ctx.sel {
-        cv.corners(m);
+    if !framed {
+        if sensor.x > inner.x + 1 {
+            let avail = sensor.x - inner.x - 1;
+            let lab = fit_label(ctx.label, avail);
+            let st = Style::new()
+                .fg(Color::White)
+                .bg(body)
+                .add_modifier(Modifier::BOLD);
+            cv.text(inner.x as i32 + 1, cy as i32, &lab, avail as i32, st);
+        }
+        if ctx.sel {
+            cv.corners(r);
+        }
     }
 }
 
@@ -4964,5 +4920,54 @@ mod bar_tests {
         assert!(row_text(&buf, 1, 18).contains("Connected"));
         assert!(!row_text(&buf, 1, 18).contains("Power Source"));
         assert!(!row_text(&buf, 2, 18).contains("Power Source"));
+    }
+
+    #[test]
+    fn camera_box_shows_label_lens_and_active_led() {
+        let area = Rect::new(0, 0, 24, 3);
+        let ctx = Ctx {
+            mode: Mode::Board,
+            sel: false,
+            label: "Camera",
+            edge: Edge::Left,
+            align: 0,
+            t: 0.0,
+            extra: None,
+            packaged: false,
+            foot: 0,
+        };
+
+        // Idle camera: "Camera" on top border, blue lens on black in middle, dim LED
+        let mut buf = Buffer::empty(area);
+        let mut cam = Part::new("usb:1-5", Kind::Camera, "Integrated Webcam");
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_camera(&mut cv, area, Some(&cam), &ctx);
+        }
+        assert!(row_text(&buf, 0, 24).contains(" Camera "));
+        let lens = buf.cell((12, 1)).unwrap();
+        assert_eq!(lens.symbol(), "◉");
+        assert_eq!(lens.bg, Color::Rgb(0, 0, 0));
+        assert_eq!(lens.fg, Color::Rgb(70, 130, 230));
+        let led_idle = buf.cell((15, 1)).unwrap();
+        assert_eq!(led_idle.symbol(), "●");
+        assert_eq!(led_idle.fg, Color::Rgb(58, 58, 64));
+
+        // Active camera: LED lights up red
+        cam.prop("In use", "yes");
+        let mut buf_active = Buffer::empty(area);
+        {
+            let mut cv = Cv {
+                buf: &mut buf_active,
+                clip: area,
+            };
+            draw_camera(&mut cv, area, Some(&cam), &ctx);
+        }
+        let led_on = buf_active.cell((15, 1)).unwrap();
+        assert_eq!(led_on.symbol(), "●");
+        assert_eq!(led_on.fg, Color::Rgb(235, 45, 45));
     }
 }
