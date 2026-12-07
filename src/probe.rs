@@ -1202,7 +1202,7 @@ impl Prober {
             }
             p.opt("Microcode", get("microcode"));
             p.opt("Cache", get("cache size"));
-            if get("flags").map_or(false, |f| f.split(' ').any(|x| x == "hypervisor")) {
+            if get("flags").is_some_and(|f| f.split(' ').any(|x| x == "hypervisor")) {
                 p.prop("Virtualized", "yes (running under a hypervisor)");
             }
 
@@ -1708,7 +1708,7 @@ impl Prober {
                         && h.real
                             .as_ref()
                             .zip(cc.as_ref())
-                            .map_or(false, |(r, c)| r.starts_with(c)))
+                            .is_some_and(|(r, c)| r.starts_with(c)))
                         || (h.dev.is_some() && (h.dev == dev || h.dev == cc)))
             }) {
                 p.temp = main_temp(h);
@@ -2580,13 +2580,12 @@ fn bus_name(b: u32) -> &'static str {
 fn usb_dev_of(sysfs: &str) -> Option<String> {
     sysfs
         .split('/')
-        .filter(|seg| {
+        .rfind(|seg| {
             let mut it = seg.splitn(2, '-');
             matches!((it.next(), it.next()), (Some(a), Some(b))
                 if !a.is_empty() && a.chars().all(|c| c.is_ascii_digit())
                     && !b.is_empty() && b.chars().all(|c| c.is_ascii_digit() || c == '.'))
         })
-        .last()
         .map(String::from)
 }
 
@@ -2621,7 +2620,7 @@ fn inputs(dmi: &HashMap<String, String>) -> (Vec<Part>, HashSet<String>) {
         match d.bus {
             0x11 | 0x18 | 0x19 | 0x1c => true,
             0x03 => {
-                let hardwired = usb_dev_of(&d.sysfs).map_or(false, |u| {
+                let hardwired = usb_dev_of(&d.sysfs).is_some_and(|u| {
                     rd(sp(&format!("/sys/bus/usb/devices/{u}/port/connect_type"))).as_deref()
                         == Some("hardwired")
                 });
@@ -2827,10 +2826,11 @@ fn audio() -> Vec<Part> {
                 // internal (fixed) pins only: jacks are "[Jack]"
                 spk += t.lines().filter(|l| l.contains("[Fixed] Speaker")).count();
                 mic += t.lines().filter(|l| l.contains("[Fixed] Mic")).count();
-            } else if fnm.starts_with("pcm") && fnm.ends_with('c') {
-                if rd(f.join("info")).map_or(false, |i| i.contains("DMIC")) {
-                    dmic = true;
-                }
+            } else if fnm.starts_with("pcm")
+                && fnm.ends_with('c')
+                && rd(f.join("info")).is_some_and(|i| i.contains("DMIC"))
+            {
+                dmic = true;
             }
         }
         if spk > s0 {

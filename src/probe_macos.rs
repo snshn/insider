@@ -64,7 +64,7 @@ impl IoObj {
 pub(crate) fn parse_ioreg(s: &str) -> Vec<IoObj> {
     let mut out: Vec<IoObj> = Vec::new();
     for l in s.lines() {
-        let t = l.trim_start_matches(|c: char| c == ' ' || c == '|');
+        let t = l.trim_start_matches([' ', '|']);
         if let Some(rest) = t.strip_prefix("+-o ") {
             let tail = rest.split_once("  <").map_or("", |x| x.1);
             let class = tail
@@ -612,7 +612,7 @@ impl Inventory {
         self.ctln("hw.optional.arm64") == Some(1.0)
             || self
                 .ctl("machdep.cpu.brand_string")
-                .map_or(false, |b| b.starts_with("Apple"))
+                .is_some_and(|b| b.starts_with("Apple"))
             || self.hw().get("chip_type").str().is_some()
     }
 }
@@ -635,7 +635,7 @@ pub struct Prober {
 
 impl Prober {
     pub fn new(opts: Options) -> Self {
-        let root = run("id", &["-u"]).map_or(false, |s| s.trim() == "0");
+        let root = run("id", &["-u"]).is_some_and(|s| s.trim() == "0");
         let first = inventory(false);
         let inv = Refresh::new(first, Duration::from_secs(30), || inventory(true));
         Prober {
@@ -1176,7 +1176,7 @@ impl Prober {
             let yes = |k: &str| {
                 d.get(k)
                     .str()
-                    .map_or(false, |v| v.eq_ignore_ascii_case("yes"))
+                    .is_some_and(|v| v.eq_ignore_ascii_case("yes"))
             };
             if yes("removable_media") || yes("detachable_drive") {
                 continue; // shown with its USB/Thunderbolt device
@@ -1187,7 +1187,7 @@ impl Prober {
             let rot = d
                 .get("spsata_medium_type")
                 .str()
-                .map_or(false, |m| m.to_lowercase().contains("rotational"));
+                .is_some_and(|m| m.to_lowercase().contains("rotational"));
             let label = if bus == "nvme" {
                 "NVMe"
             } else if rot {
@@ -1364,7 +1364,7 @@ impl Prober {
                     } else if let Some(m) = l.strip_prefix("media: ") {
                         // "autoselect (1000baseT <full-duplex>)"
                         let speed = media_mbps(m);
-                        let up = p.link.map_or(false, |l| l.0);
+                        let up = p.link.is_some_and(|l| l.0);
                         p.link = Some((up, speed));
                         p.prop("Media", m);
                     } else if let Some(m) = l.strip_prefix("ether ") {
@@ -1477,9 +1477,9 @@ fn accels() -> Vec<(String, String)> {
 fn integrated_gpu(g: &Json) -> bool {
     let bus = g.get("sppci_bus").str().unwrap_or_default();
     bus.contains("builtin")
-        || g.get("sppci_model").str().map_or(false, |m| {
-            m.starts_with("Apple M") || m.starts_with("Intel")
-        })
+        || g.get("sppci_model")
+            .str()
+            .is_some_and(|m| m.starts_with("Apple M") || m.starts_with("Intel"))
 }
 
 /// The IOAccelerator whose class matches this GPU's maker.
@@ -1805,7 +1805,7 @@ fn battery(inv: &Inventory) -> (Vec<Part>, Adapter) {
         .filter(|(_, m)| *m > 0.0)
         .map(|(c, m)| c / m);
     let raw = |k: &str, fallback: &str| {
-        n(k).or_else(|| n(fallback).filter(|_| n("MaxCapacity").map_or(false, |m| m > 100.0)))
+        n(k).or_else(|| n(fallback).filter(|_| n("MaxCapacity").is_some_and(|m| m > 100.0)))
     };
     let now = raw("AppleRawCurrentCapacity", "CurrentCapacity");
     let full = raw("AppleRawMaxCapacity", "MaxCapacity");
@@ -2095,7 +2095,7 @@ fn usb(inv: &Inventory, claimed: &HashSet<String>, dio: &HashMap<String, (f64, f
             .or_else(|| (vid == "05ac").then(|| "Apple Inc.".to_string()));
         let lname = name.to_lowercase();
         let built_in = sps(d, &["Built-in_Device", "BuiltIn"])
-            .map_or(false, |v| v.eq_ignore_ascii_case("yes"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("yes"))
             || [
                 "internal",
                 "built-in",
@@ -2246,9 +2246,7 @@ fn audio(inv: &Inventory, vol: (Option<String>, Option<String>)) -> Vec<Part> {
         .sp("SPAudioDataType")
         .iter()
         .flat_map(|x| x.get("_items").items())
-        .filter(|d| {
-            sps(d, &["coreaudio_device_transport"]).map_or(false, |t| t.contains("builtin"))
-        })
+        .filter(|d| sps(d, &["coreaudio_device_transport"]).is_some_and(|t| t.contains("builtin")))
         .collect();
     let mut out = Vec::new();
     if let Some(s) = devs
@@ -2324,7 +2322,7 @@ fn displays(inv: &Inventory) -> Vec<Part> {
             let prod = sps(d, &["_spdisplays_display-product-id"])
                 .and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
             let edid = inv.edids.iter().filter_map(|b| parse_edid(b)).find(|e| {
-                vend.map_or(false, |v| edid_vendor(v) == e.vendor)
+                vend.is_some_and(|v| edid_vendor(v) == e.vendor)
                     && prod.map_or(true, |p| p as u16 == e.product)
             });
             let title = match &edid {

@@ -182,7 +182,7 @@ pub fn linux() -> Option<String> {
             .to_string()
     };
     if let Some(s) = run("localectl", &["status"]) {
-        let field = |k: &str| s.lines().find_map(|l| l.trim().strip_prefix(k).map(&first));
+        let field = |k: &str| s.lines().find_map(|l| l.trim().strip_prefix(k).map(first));
         if let Some(layout) = field("X11 Layout:").filter(|l| !l.is_empty()) {
             return Some(format!(
                 "{layout} {}",
@@ -193,7 +193,7 @@ pub fn linux() -> Option<String> {
     let conf = |file: &str, key: &str| {
         rd(format!("{}{file}", sysroot()))?
             .lines()
-            .find_map(|l| l.trim().strip_prefix(key).map(&first))
+            .find_map(|l| l.trim().strip_prefix(key).map(first))
             .filter(|v| !v.is_empty())
     };
     if let Some(layout) = conf("/etc/default/keyboard", "XKBLAYOUT=") {
