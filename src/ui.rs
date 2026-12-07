@@ -845,10 +845,7 @@ fn place(b: &BoardDef, xf: &Xf, hidden: &[bool]) -> Vec<Option<Rect>> {
 fn equalize_dimms(b: &BoardDef, xf: &Xf, geoms: &[Geom], placed: &mut [Option<Rect>]) {
     let mut groups: Vec<((u16, u16), Vec<usize>)> = Vec::new();
     for (si, s) in b.slots.iter().enumerate() {
-        if placed[si].is_none()
-            || s.kind() != Kind::Dimm
-            || s.soldered
-            || nested_in(b, s).is_some()
+        if placed[si].is_none() || s.kind() != Kind::Dimm || s.soldered || nested_in(b, s).is_some()
         {
             continue;
         }
@@ -1710,7 +1707,11 @@ fn draw_usb_device(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
         h,
     );
     let plug_w = 2.min(m.width / 3);
-    let plug_h = if m.height <= 3 { 1 } else { (m.height + 2) / 3 };
+    let plug_h = if m.height <= 3 {
+        1
+    } else {
+        m.height.div_ceil(3)
+    };
     let plug_y = m.y + (m.height / 2).saturating_sub(plug_h / 2);
     // plug faces the board: right edge for the left column, left edge otherwise
     let (plug, body) = if ctx.align <= 0 {
@@ -2023,7 +2024,7 @@ fn draw_cpu_cores(cv: &mut Cv, g: Rect, p: &Part) {
         return;
     }
     let rows = if n > 4 && g.height >= 3 { 2 } else { 1 };
-    let cols = (n + rows - 1) / rows;
+    let cols = n.div_ceil(rows);
     let bw = g.width / cols as u16;
     // separate cores: a gap column between boxes and a gap row between
     // rows, always; never two boxes touching
@@ -2791,7 +2792,7 @@ fn draw(cv: &mut Cv, r: Rect, slot: Option<&SlotDef>, part: Option<&Part>, ctx: 
     let part = part.filter(|p| p.present);
     let slot_kind = slot.map(|s| s.kind());
     let kind = part.map(|p| p.kind).or(slot_kind).unwrap_or(Kind::Pci);
-    let soldered = slot.map_or(false, |s| s.soldered);
+    let soldered = slot.is_some_and(|s| s.soldered);
     // ports and headers are metal whether or not something is plugged in
     if ctx.mode == Mode::Board {
         match slot_kind {
@@ -3379,7 +3380,7 @@ fn draw_speaker(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
 fn draw_mic(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
     let c = Color::Rgb(24, 24, 28);
     cv.bg(r, c);
-    let muted = p.metrics.first().map_or(false, |m| m == "muted");
+    let muted = p.metrics.first().is_some_and(|m| m == "muted");
     // "Microphone" (red when muted), the input level under it
     let st = Style::new()
         .fg(if muted {

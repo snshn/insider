@@ -640,8 +640,7 @@ impl Prober {
         for g in inv.get("gpu").items() {
             let id = g.get("PNPDeviceID").str().unwrap_or_default();
             let Some(addr) = pci_addr(&id) else { continue };
-            if pci_ven_dev(&id).map_or(false, |(v, _)| v == 0x8086) && addr.starts_with("0000:00:")
-            {
+            if pci_ven_dev(&id).is_some_and(|(v, _)| v == 0x8086) && addr.starts_with("0000:00:") {
                 claimed.insert(addr.clone());
                 p.prop("Integrated GPU", s(g, "Name").unwrap_or_default());
                 p.prop("iGPU PCI address", &addr);
@@ -697,7 +696,7 @@ impl Prober {
         for (i, g) in ctrls.iter().enumerate() {
             let id = g.get("PNPDeviceID").str().unwrap_or_default();
             let addr = pci_addr(&id);
-            if addr.as_ref().map_or(false, |a| claimed.contains(a)) {
+            if addr.as_ref().is_some_and(|a| claimed.contains(a)) {
                 continue;
             }
             let name = s(g, "Name").unwrap_or_else(|| "Display adapter".into());
@@ -992,13 +991,13 @@ fn nvme_controllers(
         .items()
         .iter()
         .filter(|d| {
-            s(d, "FriendlyName").map_or(false, |n| n.contains("NVM Express") || n.contains("NVMe"))
+            s(d, "FriendlyName").is_some_and(|n| n.contains("NVM Express") || n.contains("NVMe"))
         })
         .filter_map(|d| d.get("InstanceId").str())
         .collect();
     let nvme: Vec<&mut Part> = disks
         .iter_mut()
-        .filter(|p| p.bind.first().map_or(false, |b| b == "nvme"))
+        .filter(|p| p.bind.first().is_some_and(|b| b == "nvme"))
         .collect();
     if ctrls.len() != 1 || nvme.len() != 1 {
         return;
@@ -1331,7 +1330,7 @@ fn chipset(
         }
         let class = s(d, "Class").unwrap_or_default();
         if class == "System"
-            && s(d, "FriendlyName").map_or(false, |n| n.contains("PCI Express Root Port"))
+            && s(d, "FriendlyName").is_some_and(|n| n.contains("PCI Express Root Port"))
         {
             continue;
         }
@@ -1431,7 +1430,7 @@ fn batteries(inv: &Json, live: &Json) -> Vec<Part> {
             "Charging"
         } else if discharging {
             "Discharging"
-        } else if pct.map_or(false, |p| p > 0.99) {
+        } else if pct.is_some_and(|p| p > 0.99) {
             "Full"
         } else {
             "Not charging"
@@ -1754,7 +1753,7 @@ fn usb(
             !serial.is_empty()
                 && serials[i]
                     .as_deref()
-                    .map_or(false, |s| s.eq_ignore_ascii_case(serial))
+                    .is_some_and(|s| s.eq_ignore_ascii_case(serial))
         });
         let only = (disks.len() == 1 && storage.len() == 1).then(|| storage[0]);
         let Some(i) = by_serial.or(only) else {

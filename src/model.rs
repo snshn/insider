@@ -232,7 +232,7 @@ impl Snapshot {
             .unwrap_or(0);
         let small_ram = self.parts.iter().any(|p| {
             p.kind == Kind::Dimm
-                && p.form.as_deref().map_or(false, |f| {
+                && p.form.as_deref().is_some_and(|f| {
                     let f = f.to_uppercase();
                     f.contains("SODIMM") || f.contains("CAMM")
                 })
