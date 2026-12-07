@@ -819,6 +819,7 @@ fn place(b: &BoardDef, xf: &Xf, hidden: &[bool]) -> Vec<Option<Rect>> {
     for (si, r, _) in out {
         placed[si] = Some(r);
     }
+    equalize_dimms(b, xf, &geoms, &mut placed);
     // packages: what's inside stays inside its (possibly smaller) parent
     for (si, s) in b.slots.iter().enumerate() {
         if let Some(p) = nested_in(b, s) {
@@ -832,6 +833,150 @@ fn place(b: &BoardDef, xf: &Xf, hidden: &[bool]) -> Vec<Option<Rect>> {
         }
     }
     placed
+}
+
+/// Ensures identical removable RAM slots on a board share the exact same
+/// on-screen width and height at every terminal scale (scaling endpoints
+/// independently or shrinking one slot during separation can otherwise leave
+/// two sticks off by a row or column). Prefers the larger size when every
+/// stick can expand without touching neighbours or leaving the PCB; otherwise
+/// shrinks the group to its smallest common size.
+fn equalize_dimms(b: &BoardDef, xf: &Xf, geoms: &[Geom], placed: &mut [Option<Rect>]) {
+    let mut groups: Vec<((u16, u16), Vec<usize>)> = Vec::new();
+    for (si, s) in b.slots.iter().enumerate() {
+        if placed[si].is_none()
+            || s.kind() != Kind::Dimm
+            || s.soldered
+            || nested_in(b, s).is_some()
+        {
+            continue;
+        }
+        let key = (geoms[si].2, geoms[si].3);
+        if let Some((_, g)) = groups.iter_mut().find(|(k, _)| *k == key) {
+            g.push(si);
+        } else {
+            groups.push((key, vec![si]));
+        }
+    }
+    let pcb = b
+        .pcb
+        .as_ref()
+        .map(|p| xf.rect(p.x, p.y, p.w, p.h))
+        .unwrap_or_else(|| xf.rect(0, 0, b.width, b.height));
+    let pcb_in = shrink(pcb);
+    let inside_pcb = |r: Rect| {
+        r.x >= pcb_in.x
+            && r.y >= pcb_in.y
+            && r.x + r.width <= pcb_in.x + pcb_in.width
+            && r.y + r.height <= pcb_in.y + pcb_in.height
+    };
+    let apart = |a: Rect, z: Rect| {
+        let gx = span_gap(
+            a.x as i32,
+            (a.x + a.width) as i32,
+            z.x as i32,
+            (z.x + z.width) as i32,
+        );
+        let gy = span_gap(
+            a.y as i32,
+            (a.y + a.height) as i32,
+            z.y as i32,
+            (z.y + z.height) as i32,
+        );
+        gx >= 1 || gy >= 1
+    };
+
+    for (_, group) in groups {
+        if group.len() < 2 {
+            continue;
+        }
+        let origs: Vec<Rect> = group.iter().map(|&si| placed[si].unwrap()).collect();
+        let min_w = origs.iter().map(|r| r.width).min().unwrap();
+        let max_w = origs.iter().map(|r| r.width).max().unwrap();
+        let min_h = origs.iter().map(|r| r.height).min().unwrap();
+        let max_h = origs.iter().map(|r| r.height).max().unwrap();
+        if min_w == max_w && min_h == max_h {
+            continue;
+        }
+        let mut applied: Option<Vec<Rect>> = None;
+        for (tw, th) in [
+            (max_w, max_h),
+            (min_w, max_h),
+            (max_w, min_h),
+            (min_w, min_h),
+        ] {
+            let mut chosen: Vec<Rect> = Vec::with_capacity(group.len());
+            let mut ok = true;
+            for (gi, &orig) in origs.iter().enumerate() {
+                let in_p = inside_pcb(orig);
+                let xs: Vec<u16> = if tw <= orig.width {
+                    vec![orig.x]
+                } else {
+                    vec![orig.x, orig.x.saturating_sub(tw - orig.width)]
+                };
+                let ys: Vec<u16> = if th <= orig.height {
+                    vec![orig.y]
+                } else {
+                    vec![orig.y, orig.y.saturating_sub(th - orig.height)]
+                };
+                let mut found = None;
+                'search: for &cx in &xs {
+                    for &cy in &ys {
+                        let cand = Rect::new(cx, cy, tw, th);
+                        if in_p && !inside_pcb(cand) {
+                            continue;
+                        }
+                        let hits_other = b.slots.iter().enumerate().any(|(j, t)| {
+                            if group.contains(&j) || nested_in(b, t).is_some() {
+                                return false;
+                            }
+                            let Some(other) = placed[j] else {
+                                return false;
+                            };
+                            apart(orig, other) && !apart(cand, other)
+                        });
+                        if hits_other {
+                            continue;
+                        }
+                        let hits_prev = chosen
+                            .iter()
+                            .enumerate()
+                            .any(|(gk, &prev)| apart(orig, origs[gk]) && !apart(cand, prev));
+                        if hits_prev {
+                            continue;
+                        }
+                        let hits_next = origs[gi + 1..]
+                            .iter()
+                            .any(|&next| apart(orig, next) && !apart(cand, next));
+                        if hits_next {
+                            continue;
+                        }
+                        found = Some(cand);
+                        break 'search;
+                    }
+                }
+                if let Some(r) = found {
+                    chosen.push(r);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                applied = Some(chosen);
+                break;
+            }
+        }
+        let chosen = applied.unwrap_or_else(|| {
+            origs
+                .iter()
+                .map(|r| Rect::new(r.x, r.y, min_w, min_h))
+                .collect()
+        });
+        for (si, r) in group.into_iter().zip(chosen) {
+            placed[si] = Some(r);
+        }
+    }
 }
 
 fn fit(b: &BoardDef, area: Rect, max_s: f32, hidden: &[bool]) -> Xf {
@@ -4969,5 +5114,36 @@ mod bar_tests {
         let led_on = buf_active.cell((15, 1)).unwrap();
         assert_eq!(led_on.symbol(), "●");
         assert_eq!(led_on.fg, Color::Rgb(235, 45, 45));
+    }
+
+    #[test]
+    fn ram_sticks_keep_equal_size_across_screen_sizes() {
+        let (boards, _) = crate::board::load_all();
+        for id in ["stock-laptop", "stock-atx"] {
+            let b = boards.iter().find(|b| b.id == id).unwrap();
+            let hidden = vec![false; b.slots.len()];
+            let dimms: Vec<usize> = b
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.kind() == Kind::Dimm && !s.soldered)
+                .map(|(i, _)| i)
+                .collect();
+            assert!(dimms.len() >= 2);
+            for w in (80..=220).step_by(5) {
+                for h in (24..=70).step_by(2) {
+                    let xf = fit(b, Rect::new(0, 0, w, h), 1.6, &hidden);
+                    let first = xf.slot(dimms[0]);
+                    for &si in &dimms[1..] {
+                        let r = xf.slot(si);
+                        assert_eq!(
+                            (r.width, r.height),
+                            (first.width, first.height),
+                            "{id} at {w}x{h}: RAM sticks differ in size"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
