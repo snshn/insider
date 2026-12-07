@@ -312,6 +312,7 @@ impl Cv<'_> {
         if !self.inside(x, y) {
             return;
         }
+        let ch = if ch.is_control() { ' ' } else { ch };
         if let Some(cell) = self.buf.cell_mut((x as u16, y as u16)) {
             cell.set_char(ch);
             cell.set_style(st);
@@ -5145,5 +5146,19 @@ mod bar_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn canvas_put_sanitizes_control_chars() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buf = Buffer::empty(area);
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            cv.text(0, 0, "A\x00B\u{0080}C", 10, Style::new());
+        }
+        assert_eq!(row_text(&buf, 0, 5), "A B C");
     }
 }
