@@ -2129,11 +2129,24 @@ fn load_bar(f: f64) -> Bar {
     }
 }
 
-/// A level that's fine at any value (volume, mic gain): gray, like space used.
+/// A level that's fine at any value (mic gain): gray, like space used.
 fn level_bar(f: f64) -> Bar {
     Bar {
         color: BAR_USED,
         ..load_bar(f)
+    }
+}
+
+/// Speaker output volume: "Volume: 100%" when it fits, "100%" when tight.
+fn volume_bar(f: f64) -> Bar {
+    let f = f.clamp(0.0, 1.0);
+    let pct = format!("{:.0}%", f * 100.0);
+    Bar {
+        frac: f,
+        text: format!("Volume: {pct}"),
+        short: pct,
+        color: BAR_USED,
+        ..Default::default()
     }
 }
 
@@ -2375,7 +2388,12 @@ fn bars_for(p: &Part) -> Vec<Row> {
                 v.push(one(used(u, t, false)));
             }
         }
-        Kind::Speaker | Kind::Microphone => {
+        Kind::Speaker => {
+            if let Some(l) = level_of(p) {
+                v.push(one(volume_bar(l)));
+            }
+        }
+        Kind::Microphone => {
             if let Some(l) = level_of(p) {
                 v.push(one(level_bar(l)));
             }
@@ -3337,8 +3355,11 @@ fn draw_speaker(cv: &mut Cv, r: Rect, p: &Part, ctx: &Ctx) {
     let muted = p.metrics.first().is_some_and(|m| m == "muted");
     if let (Some(l), false, true) = (level_of(p), muted, inner.width >= 6) {
         let y = inner.y + inner.height / 2;
-        let row = Rect::new(inner.x + 1, y, inner.width - 2, 1);
-        draw_bar(cv, row, &level_bar(l));
+        let bar = volume_bar(l);
+        let need = bar.text.chars().count() as u16;
+        let pad = u16::from(inner.width < need || inner.width >= need + 2);
+        let row = Rect::new(inner.x + pad, y, inner.width - 2 * pad, 1);
+        draw_bar(cv, row, &bar);
     } else if let Some(v) = p.metrics.first() {
         let s = format!(" {v} ");
         let st = Style::new()
@@ -5260,5 +5281,50 @@ mod bar_tests {
         assert_eq!(selected.symbol(), "╭");
         assert_eq!(selected.fg, HI);
         assert!(selected.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn speaker_bar_shows_volume_prefix() {
+        let ctx = Ctx {
+            mode: Mode::Board,
+            sel: false,
+            label: "Speaker (R)",
+            edge: Edge::Left,
+            align: 0,
+            t: 0.0,
+            extra: None,
+            packaged: false,
+            foot: 0,
+        };
+        let mut spk = Part::new("speaker:r", Kind::Speaker, "Speaker (right)");
+        spk.metrics = vec!["100%".into()];
+
+        for w in [17, 15] {
+            let area = Rect::new(0, 0, w, 6);
+            let mut buf = Buffer::empty(area);
+            {
+                let mut cv = Cv {
+                    buf: &mut buf,
+                    clip: area,
+                };
+                draw_speaker(&mut cv, area, &spk, &ctx);
+            }
+            assert!(
+                row_text(&buf, 3, w).contains("Volume: 100%"),
+                "width {w} should show Volume: 100%"
+            );
+        }
+
+        // Narrow speaker falls back cleanly to percentage
+        let area = Rect::new(0, 0, 10, 6);
+        let mut buf = Buffer::empty(area);
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            draw_speaker(&mut cv, area, &spk, &ctx);
+        }
+        assert!(row_text(&buf, 3, 10).contains("100%"));
     }
 }
