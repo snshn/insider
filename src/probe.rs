@@ -328,7 +328,10 @@ pub(crate) fn run(cmd: &str, args: &[&str]) -> Option<String> {
 
 /// Drop firmware placeholder strings.
 pub(crate) fn clean(s: Option<String>) -> Option<String> {
-    let s = s?;
+    let s: String = s?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let t = s.trim();
     let l = t.to_ascii_lowercase();
     const JUNK: [&str; 13] = [
@@ -2346,13 +2349,13 @@ pub(crate) fn parse_edid(b: &[u8]) -> Option<Edid> {
             continue;
         }
         let txt = || {
-            clean(Some(
-                x[5..18]
-                    .iter()
-                    .take_while(|c| **c != b'\n')
-                    .map(|&c| c as char)
-                    .collect(),
-            ))
+            let raw: String = x[5..18]
+                .iter()
+                .take_while(|&&c| c != b'\n')
+                .map(|&c| if c.is_ascii_graphic() { c as char } else { ' ' })
+                .collect();
+            let norm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            clean(Some(norm))
         };
         match x[3] {
             0xfc => e.name = txt(),
@@ -3371,5 +3374,25 @@ tmpfs 100 1 99 1% /run
             join(&[Some("Razer".into()), Some("Razer Blade 15".into())]).unwrap(),
             "Razer Blade 15"
         );
+    }
+
+    #[test]
+    fn edid_strips_control_bytes() {
+        let mut b = [0u8; 128];
+        b[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        // Vendor "BOE" = (2 << 10) | (15 << 5) | 5 = 0x09e5
+        b[8] = 0x09;
+        b[9] = 0xe5;
+        // 0xfe alphanumeric descriptor with a Dell/BOE 0x80 control byte
+        b[54 + 3] = 0xfe;
+        b[54 + 5..54 + 18].copy_from_slice(b"0HY1W\x80NV14N47");
+        // Second descriptor with embedded NUL byte
+        b[72 + 3] = 0xfc;
+        b[72 + 5..72 + 18].copy_from_slice(b"Panel\x00Name\n  ");
+        let e = parse_edid(&b).unwrap();
+        assert_eq!(e.vendor, "BOE");
+        assert_eq!(e.text, vec!["0HY1W NV14N47"]);
+        assert_eq!(e.name.as_deref(), Some("Panel Name"));
+        assert!(e.text[0].chars().all(|c| !c.is_control()));
     }
 }
