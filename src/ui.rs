@@ -4917,7 +4917,7 @@ mod bar_tests {
         // speaker volume from its "40%" when no level is set; no fan bar without PWM
         let mut s = Part::new("s", Kind::Speaker, "Speaker");
         s.metrics = vec!["40%".into()];
-        assert_eq!(texts(&s), [vec!["40%"]]);
+        assert_eq!(texts(&s), [vec!["Volume: 40%"]]);
         assert_eq!(bars_for(&s)[0][0].0.color, BAR_USED);
         assert!(bars_for(&Part::new("f", Kind::Fan, "Fan")).is_empty());
     }
