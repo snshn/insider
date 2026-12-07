@@ -3424,7 +3424,11 @@ fn board_bg(cv: &mut Cv, app: &App, xf: &Xf, hits: &mut Vec<(Rect, String)>) {
         .iter()
         .map(|p| xf.rect(p.x, p.y, p.w, p.h))
         .collect();
-    let edge = Style::new().fg(lighten(pc, 45));
+    let edge = if app.is_sel("board") {
+        edge_style(true)
+    } else {
+        Style::new().fg(lighten(pc, 45))
+    };
     if extra.is_empty() {
         cv.bg(pcb, pc);
         cv.frame(pcb, &ROUND, edge);
@@ -5214,5 +5218,47 @@ mod bar_tests {
         let sep_y = igpu_r.y - 1;
         let mid_x = cpu_r.x + cpu_r.width / 2;
         assert_eq!(buf.cell((mid_x, sep_y)).unwrap().bg, look(Kind::Cpu).bg);
+    }
+
+    #[test]
+    fn mainboard_border_highlights_when_selected() {
+        let (boards, _) = crate::board::load_all();
+        let bi = boards.iter().position(|b| b.id == "stock-laptop").unwrap();
+        let mut app = App::new(boards, bi, Vec::new(), Snapshot::default(), false);
+        let area = Rect::new(0, 0, 160, 50);
+        let b = app.board();
+        let hidden = vec![false; b.slots.len()];
+        let xf = fit(b, area, 1.6, &hidden);
+        let pcb = b.pcb.as_ref().unwrap();
+        let pcb_r = xf.rect(pcb.x, pcb.y, pcb.w, pcb.h);
+
+        // Unselected: muted lightened PCB border
+        let mut buf = Buffer::empty(area);
+        let mut hits = Vec::new();
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            board_bg(&mut cv, &app, &xf, &mut hits);
+        }
+        let unselected = buf.cell((pcb_r.x, pcb_r.y)).unwrap();
+        assert_eq!(unselected.symbol(), "╭");
+        assert_ne!(unselected.fg, HI);
+
+        // Selected: bright bold highlight border
+        app.select("board".into());
+        let mut buf_sel = Buffer::empty(area);
+        {
+            let mut cv = Cv {
+                buf: &mut buf_sel,
+                clip: area,
+            };
+            board_bg(&mut cv, &app, &xf, &mut hits);
+        }
+        let selected = buf_sel.cell((pcb_r.x, pcb_r.y)).unwrap();
+        assert_eq!(selected.symbol(), "╭");
+        assert_eq!(selected.fg, HI);
+        assert!(selected.modifier.contains(Modifier::BOLD));
     }
 }
