@@ -4148,8 +4148,13 @@ fn scene(cv: &mut Cv, area: Rect, app: &App, hits: &mut Vec<(Rect, String)>) {
             hits.push((r, key));
             if top > r.y + 2 && r.width > 2 {
                 // a blank row between the outer part (its cores) and what's
-                // inside the package, when there's one to spare
+                // inside the package, when there's one to spare; fill it with
+                // the outer chip's colour so cores and iGPU look cleanly apart
                 let gap = (top > r.y + 6) as u16;
+                if gap > 0 {
+                    let sep = Rect::new(r.x + 1, top - gap, r.width - 2, gap);
+                    cv.bg(sep, look(s.kind()).bg);
+                }
                 r = Rect::new(r.x + 1, r.y + 1, r.width - 2, top - r.y - 1 - gap);
                 packaged = true;
             }
@@ -5160,5 +5165,54 @@ mod bar_tests {
             cv.text(0, 0, "A\x00B\u{0080}C", 10, Style::new());
         }
         assert_eq!(row_text(&buf, 0, 5), "A B C");
+    }
+
+    #[test]
+    fn cpu_igpu_divider_uses_cpu_aluminum_color() {
+        let (boards, _) = crate::board::load_all();
+        let bi = boards.iter().position(|b| b.id == "stock-laptop").unwrap();
+        let mut cpu = Part::new("cpu0", Kind::Cpu, "Intel Core i7-7600U");
+        cpu.cores = vec![
+            crate::model::Core {
+                id: 0,
+                temp: Some(65.0),
+                ghz: Some(3.9),
+                load: Some(12.0),
+            },
+            crate::model::Core {
+                id: 1,
+                temp: Some(64.0),
+                ghz: Some(3.9),
+                load: Some(7.0),
+            },
+        ];
+        let mut igpu = Part::new("igpu:0", Kind::Gpu, "Intel HD Graphics 620");
+        igpu.bind = vec!["integrated".into()];
+        let snap = Snapshot {
+            parts: vec![cpu, igpu],
+            ..Default::default()
+        };
+        let app = App::new(boards, bi, Vec::new(), snap, false);
+        let area = Rect::new(0, 0, 160, 50);
+        let mut buf = Buffer::empty(area);
+        let mut hits = Vec::new();
+        {
+            let mut cv = Cv {
+                buf: &mut buf,
+                clip: area,
+            };
+            scene(&mut cv, area, &app, &mut hits);
+        }
+        let b = app.board();
+        let hidden = hidden_slots(b, &app.asg, &app.snap.parts);
+        let xf = fit(b, area, 1.6, &hidden);
+        let ci = b.slots.iter().position(|s| s.id == "cpu0").unwrap();
+        let igi = b.slots.iter().position(|s| s.id == "igpu").unwrap();
+        let cpu_r = xf.slot(ci);
+        let igpu_r = xf.slot(igi);
+        assert!(igpu_r.y > cpu_r.y + 6);
+        let sep_y = igpu_r.y - 1;
+        let mid_x = cpu_r.x + cpu_r.width / 2;
+        assert_eq!(buf.cell((mid_x, sep_y)).unwrap().bg, look(Kind::Cpu).bg);
     }
 }
